@@ -201,7 +201,7 @@ const T1 = [
   'ARB/USDT',
   'ARBI/USDT',
   'ARBS/USDT',
-  'ARCSOL/USDT',
+  'ARC/USDT',
   'ARCANE/USDT',
   'ARCHA/USDT',
   'ARCO/USDT',
@@ -262,6 +262,7 @@ const T1 = [
   'ASK/USDT',
   'ASL/USDT',
   'ASLK/USDT',
+  'ASM/USDT',
   'ASN/USDT',
   'ASO/USDT',
   'ASPD/USDT',
@@ -427,7 +428,9 @@ const T1 = [
   'BDOT/USDT',
   'BDRX/USDT',
   'BDT/USDT',
+  'BDX/USDT',
   'BDY/USDT',
+  'BEAM/USDT',
   'BEAR/USDT',
   'BEATS/USDT',
   'BEC/USDT',
@@ -6202,4 +6205,4 @@ function boostPair(symbol, spreadPct) {
   _scores.set(symbol, (_scores.get(symbol)||0) + spreadPct);
 }
 
-module.exports = { ALL_PAIRS, TOP_PAIRS: TOP, getPrioritizedPairs, boostPair };
+module.exports = { ALL_PAIRS, TIER1: TOP, TOP_PAIRS: TOP, getPrioritizedPairs, boostPair };

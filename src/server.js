@@ -7,10 +7,25 @@ const ccxt       = require('ccxt');
 const { ALL_PAIRS, TIER1, getPrioritizedPairs, boostPair } = require('./pairs');
 const { processAlerts, sendStartupMessage }                 = require('./telegram');
 const autoScanner                                           = require('./autoScanner');
+const tradeBot                                               = require('./tradeBot');
+const tgCommander                                            = require('./telegramBot');
 
 const app  = express();
 const PORT    = process.env.PORT || 3000;
 const APP_URL = process.env.APP_URL || 'https://arbiscan-f4fk.onrender.com';
+const ADMIN_KEY = process.env.ADMIN_KEY || '';
+
+// ── FILETS DE SÉCURITÉ GLOBAUX ────────────────────────────────────────────────
+// Une exception non gérée (ex: bug dans une lib exchange) tuerait sinon tout
+// le process Node — et coupe brutalement toute requête en cours (→ le client
+// reçoit une réponse vide, "Unexpected end of JSON input"). On log au lieu de
+// planter, pour que le serveur reste debout.
+process.on('unhandledRejection', (reason) => {
+  console.error('⚠️  Unhandled Promise Rejection:', reason?.message || reason);
+});
+process.on('uncaughtException', (err) => {
+  console.error('⚠️  Uncaught Exception:', err?.message || err);
+});
 
 app.use(cors());
 app.use(express.json());
@@ -21,10 +36,10 @@ const EXCHANGE_IDS  = [
   'binance', 'bybit', 'okx', 'kraken', 'kucoin',
   'gate', 'mexc', 'bitget', 'htx', 'coinbaseadvanced'
 ];
-const WAVE_SIZE     = 40;
-const WAVE_DELAY_MS = 200;
+const WAVE_SIZE     = 15;
+const WAVE_DELAY_MS = 400;
 
-// ── EXCHANGE INSTANCES ────────────────────────────────────────────────────────
+// ── EXCHANGE INSTANCES (scanner public — pas de clés) ─────────────────────────
 const exchangeInstances = {};
 
 function getExchange(id) {
@@ -151,7 +166,7 @@ async function scanInWaves(pairs, exchanges, minSpread, capital) {
   return allOpportunities;
 }
 
-// ── ROUTES ────────────────────────────────────────────────────────────────────
+// ── ROUTES SCANNER ────────────────────────────────────────────────────────────
 
 app.get('/api/exchanges', (req, res) => {
   res.json({ exchanges: EXCHANGE_IDS, totalPairs: ALL_PAIRS.length, tier1Pairs: TIER1 });
@@ -199,8 +214,18 @@ app.get('/api/status', (req, res) => {
   });
 });
 
+// ── GARDE ANTI-EMPILEMENT ──────────────────────────────────────────────────
+// Si un scan manuel est déjà en cours, on refuse le suivant plutôt que de
+// laisser plusieurs scans lourds tourner en parallèle (source de crash
+// mémoire sur les petites instances).
+let manualScanInProgress = false;
+
 // POST /api/scan — scan rapide
 app.post('/api/scan', async (req, res) => {
+  if (manualScanInProgress) {
+    return res.status(429).json({ error: 'Un scan est déjà en cours — réessayez dans quelques secondes' });
+  }
+  manualScanInProgress = true;
   const { minSpread = 0.05, capital = 1000, pairLimit = 30, exchanges = EXCHANGE_IDS, usePriority = true } = req.body;
   const t0    = Date.now();
   const pairs = usePriority ? getPrioritizedPairs(parseInt(pairLimit)) : TIER1.slice(0, parseInt(pairLimit));
@@ -209,7 +234,6 @@ app.post('/api/scan', async (req, res) => {
     const allOpps = await scanInWaves(pairs, exchanges, parseFloat(minSpread), parseFloat(capital));
     allOpps.sort((a, b) => b.netProfit - a.netProfit);
 
-    // Déclencher alertes Telegram si signal > seuil
     await processAlerts(allOpps, parseFloat(process.env.ALERT_SPREAD || '2.0'));
 
     res.json({
@@ -225,11 +249,17 @@ app.post('/api/scan', async (req, res) => {
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
+  } finally {
+    manualScanInProgress = false;
   }
 });
 
 // POST /api/scan/full — scan étendu
 app.post('/api/scan/full', async (req, res) => {
+  if (manualScanInProgress) {
+    return res.status(429).json({ error: 'Un scan est déjà en cours — réessayez dans quelques secondes' });
+  }
+  manualScanInProgress = true;
   const { minSpread = 0.05, capital = 1000, exchanges = EXCHANGE_IDS, maxPairs = 200 } = req.body;
   const t0    = Date.now();
   const pairs = getPrioritizedPairs(parseInt(maxPairs));
@@ -251,6 +281,8 @@ app.post('/api/scan/full', async (req, res) => {
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
+  } finally {
+    manualScanInProgress = false;
   }
 });
 
@@ -266,21 +298,18 @@ app.post('/api/alert/test', async (req, res) => {
 // ── PERSISTANCE CONFIG BOT ────────────────────────────────────────────────────
 const BOT_CONFIG_FILE = path.join(__dirname, '..', 'bot_config.json');
 
-// Sauvegarder la config bot dans un fichier JSON
 function saveBotConfig(config) {
   try {
-    // Ne pas sauvegarder les clés API en clair si mode production
-    // On sauvegarde uniquement la config structurelle
     const toSave = {
       pair:         config.pair,
       exchange1:    config.exchange1,
       exchange2:    config.exchange2,
-      okxCapital:   config.okxCapital,
-      htxCapital:   config.htxCapital,
+      capital1:     config.capital1,
+      capital2:     config.capital2,
       minSpreadPct: config.minSpreadPct,
       dryRun:       config.dryRun,
-      // Clés API chiffrées simplement (base64) — pas de vrai chiffrement
-      // mais évite l'exposition en clair dans les logs
+      // Encodage simple (base64) — évite l'exposition en clair dans les logs.
+      // Ce n'est PAS un chiffrement fort : bot_config.json ne doit jamais être exposé publiquement.
       apiConfigs: config.apiConfigs ? encodeAPIs(config.apiConfigs) : null,
       savedAt: new Date().toISOString(),
       autoRestart: true,
@@ -292,13 +321,11 @@ function saveBotConfig(config) {
   }
 }
 
-// Charger la config bot depuis le fichier
 function loadBotConfig() {
   try {
     if (!fs.existsSync(BOT_CONFIG_FILE)) return null;
     const raw = fs.readFileSync(BOT_CONFIG_FILE, 'utf8');
     const cfg = JSON.parse(raw);
-    // Décoder les clés API
     if (cfg.apiConfigs) cfg.apiConfigs = decodeAPIs(cfg.apiConfigs);
     console.log('📂 Config bot restaurée:', cfg.pair, cfg.exchange1, '↔', cfg.exchange2);
     return cfg;
@@ -308,7 +335,6 @@ function loadBotConfig() {
   }
 }
 
-// Supprimer la config sauvegardée (quand l'utilisateur arrête le bot)
 function clearBotConfig() {
   try {
     if (fs.existsSync(BOT_CONFIG_FILE)) {
@@ -318,7 +344,6 @@ function clearBotConfig() {
   } catch(e) {}
 }
 
-// Encodage/décodage simple des clés API (base64)
 function encodeAPIs(apiConfigs) {
   const encoded = {};
   for (const [id, cfg] of Object.entries(apiConfigs)) {
@@ -343,156 +368,132 @@ function decodeAPIs(encoded) {
   return decoded;
 }
 
-// ── DÉMARRAGE ─────────────────────────────────────────────────────────────────
-app.listen(PORT, async () => {
-  console.log(`\n🟢 ArbiScan running → http://localhost:${PORT}`);
-  console.log(`   Exchanges    : ${EXCHANGE_IDS.length} exchanges`);
-  console.log(`   Paires total : ${ALL_PAIRS.length} paires`);
+// ── AUTH SIMPLE POUR LES ROUTES BOT (une seule clé admin, définie dans .env) ──
+function requireAdminKey(req, res, next) {
+  if (!ADMIN_KEY) {
+    return res.status(500).json({ error: "ADMIN_KEY n'est pas configurée sur le serveur (variable d'environnement)" });
+  }
+  if (req.body?.adminKey !== ADMIN_KEY) {
+    return res.status(403).json({ error: 'Clé admin invalide' });
+  }
+  next();
+}
 
-  // Initialiser et démarrer le scanner automatique de signaux
-  autoScanner.init(getPrices, findArbitrageOpportunities, EXCHANGE_IDS);
-  autoScanner.start();
+// ── ROUTES BOT D'EXÉCUTION ────────────────────────────────────────────────────
 
-  // ── REDÉMARRAGE AUTOMATIQUE DU BOT ────────────────────────────────────────
-  // Si une config bot est sauvegardée (= l'utilisateur avait démarré le bot
-  // avant le redémarrage du serveur), on le relance automatiquement
-  const savedConfig = loadBotConfig();
-  if (savedConfig && savedConfig.autoRestart) {
-    console.log('🔄 Redémarrage automatique du bot...');
+// GET /api/bot/status — état du bot (public : lecture seule, aucune donnée sensible)
+app.get('/api/bot/status', (req, res) => {
+  res.json(tradeBot.getState());
+});
+
+// POST /api/bot/test-connections — tester des clés API avant de démarrer le bot
+app.post('/api/bot/test-connections', requireAdminKey, async (req, res) => {
+  const { exchanges: exIds, apiConfigs } = req.body;
+  const results = {};
+
+  for (const id of (exIds || [])) {
+    const cfg = apiConfigs?.[id] || {};
     try {
-      await tradeBot.start(savedConfig);
-      console.log(`✅ Bot relancé automatiquement sur ${savedConfig.pair}`);
+      const ExClass = ccxt[id];
+      if (!ExClass) { results[id] = { success: false, error: `Exchange "${id}" non supporté` }; continue; }
 
-      // Notifier sur Telegram que le bot a été relancé
-      const { sendTelegram } = require('./telegram');
-      await sendTelegram(`🔄 *ArbiScan Bot — Redémarrage automatique*
+      const ex = new ExClass({
+        apiKey:   cfg.apiKey,
+        secret:   cfg.secret,
+        password: cfg.passphrase || '',
+        timeout:  8000,
+        enableRateLimit: true,
+        options: { defaultType: 'spot' },
+      });
 
-Le serveur a redémarré et le bot a été relancé automatiquement.
+      const bal  = await ex.fetchBalance();
+      const usdt = bal?.USDT?.free ?? bal?.USDT?.total ?? 0;
 
-💎 *Paire :* ${savedConfig.pair}
-🏦 *Exchanges :* ${savedConfig.exchange1?.toUpperCase()} ↔ ${savedConfig.exchange2?.toUpperCase()}
-🤖 *Mode :* ${savedConfig.dryRun ? '🧪 Simulation' : '💰 Production'}
-
-_Le bot continue de fonctionner en arrière-plan._`);
-
-    } catch(e) {
-      console.error('❌ Échec redémarrage automatique:', e.message);
-      clearBotConfig(); // Config invalide, on l'efface
+      results[id] = {
+        success:     true,
+        usdtBalance: parseFloat(usdt) || 0,
+        message:     `Connecté — ${parseFloat(usdt).toFixed(2)} USDT disponible`,
+      };
+      console.log(`✅ ${id} connecté — USDT: ${usdt}`);
+    } catch (e) {
+      results[id] = {
+        success: false,
+        error:   e.message?.split('\n')[0]?.slice(0, 120) || 'Erreur connexion',
+      };
+      console.error(`❌ ${id} échec:`, e.message?.slice(0, 100));
     }
-  } else {
-    console.log('ℹ Bot non configuré — en attente de démarrage via le site');
   }
 
-  // Message de démarrage Telegram
-  if (process.env.TELEGRAM_BOT_TOKEN && process.env.TELEGRAM_CHAT_ID) {
-    await sendStartupMessage();
-    // Configurer le webhook Telegram pour recevoir les commandes
-    await tgCommander.setupWebhook(APP_URL);
-    // Activer le keep-alive automatiquement au démarrage
-    tgCommander.startKeepAlive(process.env.TELEGRAM_CHAT_ID);
+  res.json({ results });
+});
+
+// POST /api/bot/start — démarrer le bot avec config dynamique (2 exchanges au choix)
+app.post('/api/bot/start', requireAdminKey, async (req, res) => {
+  const { pair, exchange1, exchange2, apiConfigs, capital1, capital2, minSpreadPct, dryRun } = req.body;
+
+  if (!exchange1 || !exchange2) {
+    return res.status(400).json({ error: 'Sélectionnez deux exchanges (exchange1, exchange2)' });
+  }
+
+  const config = {
+    pair, exchange1, exchange2, apiConfigs,
+    capital1:     parseFloat(capital1) || 10,
+    capital2:     parseFloat(capital2) || 10,
+    minSpreadPct: parseFloat(minSpreadPct) || 2.0,
+    dryRun:       dryRun === true || dryRun === 'true',
+  };
+
+  try {
+    await tradeBot.start(config);
+    saveBotConfig(config);
+    const modeLabel = config.dryRun ? '🧪 Simulation' : '💰 Production';
+    res.json({
+      success: true,
+      message: `✅ Bot démarré — ${modeLabel} | ${exchange1.toUpperCase()}: ${config.capital1} USDT | ${exchange2.toUpperCase()}: ${config.capital2} USDT | Spread min: ${config.minSpreadPct}%`
+    });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
   }
 });
 
+// POST /api/bot/stop — arrêter le bot
+app.post('/api/bot/stop', requireAdminKey, (req, res) => {
+  tradeBot.stop();
+  clearBotConfig(); // Supprimer la config — pas de redémarrage automatique
+  res.json({ success: true, message: 'Bot arrêté' });
+});
 
-// ── ROUTES ADMIN ──────────────────────────────────────────────────────────────
-
-const ADMIN_EMAIL    = (process.env.ADMIN_EMAIL    || '').trim().toLowerCase();
-const ADMIN_PASSWORD = (process.env.ADMIN_PASSWORD || '').trim();
-
-// Debug au démarrage (visible dans les logs Render)
-console.log(`🔑 Admin email configuré : "${ADMIN_EMAIL || 'NON DÉFINI'}"`);
-console.log(`🔑 Admin password configuré : ${ADMIN_PASSWORD ? 'OUI (' + ADMIN_PASSWORD.length + ' caractères)' : 'NON DÉFINI'}`);
-
-// POST /api/admin/login — connexion admin (email + mot de passe)
-app.post('/api/admin/login', async (req, res) => {
-  const emailInput    = (req.body.email    || '').trim().toLowerCase();
-  const passwordInput = (req.body.password || '').trim();
-
-  console.log(`🔐 Tentative admin : "${emailInput}"`);
-
-  if (!emailInput || !passwordInput) {
-    return res.status(400).json({ error: 'Email et mot de passe requis' });
-  }
-
-  // Vérifier que les variables sont configurées
-  if (!ADMIN_EMAIL) {
-    console.error('❌ ADMIN_EMAIL non configuré dans les variables Render');
-    return res.status(500).json({ error: 'Admin non configuré — ajoutez ADMIN_EMAIL dans Render' });
-  }
-  if (!ADMIN_PASSWORD) {
-    console.error('❌ ADMIN_PASSWORD non configuré dans les variables Render');
-    return res.status(500).json({ error: 'Admin non configuré — ajoutez ADMIN_PASSWORD dans Render' });
-  }
-
-  // Comparer email
-  if (emailInput !== ADMIN_EMAIL) {
-    console.log(`❌ Email incorrect : "${emailInput}" ≠ "${ADMIN_EMAIL}"`);
-    return res.status(401).json({ error: 'Identifiants incorrects' });
-  }
-
-  // Comparer mot de passe (comparaison directe, pas de bcrypt)
-  if (passwordInput !== ADMIN_PASSWORD) {
-    console.log('❌ Mot de passe incorrect');
-    return res.status(401).json({ error: 'Identifiants incorrects' });
-  }
-
-  // Générer token JWT
-  const jwt   = require('jsonwebtoken');
-  const token = jwt.sign(
-    { email: emailInput, role: 'admin', is_admin: true },
-    process.env.JWT_SECRET || 'arbiscan-secret-default',
-    { expiresIn: '24h' }
-  );
-
-  console.log(`✅ Admin connecté : ${emailInput}`);
+// GET /api/bot/trades — historique des trades
+app.get('/api/bot/trades', (req, res) => {
+  const state = tradeBot.getState();
   res.json({
-    success:  true,
-    token,
-    adminKey: process.env.ADMIN_KEY || 'admin',
-    email:    emailInput,
+    trades:        state.tradeHistory,
+    totalTrades:   state.totalTrades,
+    successTrades: state.successTrades,
+    failedTrades:  state.failedTrades,
+    totalPnL:      state.totalPnL,
   });
 });
 
-// POST /api/admin/telegram — envoyer message Telegram custom
-app.post('/api/admin/telegram', async (req, res) => {
-  const { adminKey, message } = req.body;
-  if (adminKey !== process.env.ADMIN_KEY) return res.status(403).json({ error: 'Accès refusé' });
-  if (!message) return res.status(400).json({ error: 'Message vide' });
-
-  const { sendTelegram } = require('./telegram');
-  const ok = await sendTelegram(message);
-  res.json({ success: ok });
+// GET /api/bot/balances — balances des exchanges
+app.get('/api/bot/balances', async (req, res) => {
+  try {
+    const balances = await tradeBot.fetchBalances();
+    res.json(balances);
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
 });
 
-// Middleware vérif token admin
-function requireAdminToken(req, res, next) {
-  const auth = req.headers.authorization || '';
-  const tok  = auth.replace('Bearer ', '');
-  if (!tok) return res.status(401).json({ error: 'Non authentifié' });
-  try {
-    const jwt     = require('jsonwebtoken');
-    const decoded = jwt.verify(tok, process.env.JWT_SECRET || 'arbiscan-secret');
-    if (decoded.role !== 'admin') return res.status(403).json({ error: 'Accès admin requis' });
-    req.admin = decoded;
-    next();
-  } catch {
-    return res.status(401).json({ error: 'Token invalide' });
-  }
-}
-
-// ── ROUTE TEST CONNEXIONS EXCHANGES ──────────────────────────────────────────
-
-// ── WEBHOOK TELEGRAM — COMMANDES BOT ─────────────────────────────────────────
-app.post('/telegram-webhook', async (req, res) => {
-  res.sendStatus(200);
-  await tgCommander.processUpdate(req.body, tradeBot, loadBotConfig, saveBotConfig);
+// POST /api/bot/report — envoyer rapport manuellement
+app.post('/api/bot/report', requireAdminKey, async (req, res) => {
+  await tradeBot.sendWeeklyReport();
+  res.json({ success: true });
 });
 
 // POST /api/bot/keepalive — activer/désactiver le ping keep-alive
-app.post('/api/bot/keepalive', (req, res) => {
-  const { action, adminKey } = req.body;
-  const validKey = adminKey === process.env.ADMIN_KEY || adminKey === BOT_PUBLIC_KEY;
-  if (!validKey) return res.status(403).json({ error: 'Clé invalide' });
+app.post('/api/bot/keepalive', requireAdminKey, (req, res) => {
+  const { action } = req.body;
   if (action === 'on') {
     tgCommander.startKeepAlive(process.env.TELEGRAM_CHAT_ID);
     res.json({ success: true, message: '✅ Keep-alive activé (ping toutes les 13 min)' });
@@ -507,52 +508,66 @@ app.get('/api/bot/keepalive', (req, res) => {
   res.json({ active: tgCommander.isKeepAliveActive() });
 });
 
-app.post('/api/bot/test-connections', async (req, res) => {
-  const { adminKey, exchanges: exIds, apiConfigs } = req.body;
-  if (adminKey !== process.env.ADMIN_KEY && adminKey !== BOT_PUBLIC_KEY) return res.status(403).json({ error: 'Clé invalide' });
-
-  const ccxt    = require('ccxt');
-  const results = {};
-
-  for (const id of (exIds || [])) {
-    const cfg = apiConfigs?.[id] || {};
-    try {
-      // Créer instance avec les clés fournies
-      const ExClass = ccxt[id];
-      if (!ExClass) { results[id] = { success: false, error: `Exchange "${id}" non supporté` }; continue; }
-
-      const ex = new ExClass({
-        apiKey:   cfg.apiKey,
-        secret:   cfg.secret,
-        password: cfg.passphrase || '',
-        timeout:  8000,
-        enableRateLimit: true,
-        options: { defaultType: 'spot' },
-      });
-
-      // Tester avec fetchBalance (nécessite authentification)
-      const bal  = await ex.fetchBalance();
-      const usdt = bal?.USDT?.free ?? bal?.USDT?.total ?? 0;
-
-      results[id] = {
-        success:     true,
-        usdtBalance: parseFloat(usdt) || 0,
-        message:     `Connecté — ${parseFloat(usdt).toFixed(2)} USDT disponible`,
-      };
-
-      console.log(`✅ ${id} connecté — USDT: ${usdt}`);
-
-    } catch (e) {
-      results[id] = {
-        success: false,
-        error:   e.message?.split('\n')[0]?.slice(0, 120) || 'Erreur connexion',
-      };
-      console.error(`❌ ${id} échec:`, e.message?.slice(0, 100));
-    }
-  }
-
-  res.json({ results });
+// ── WEBHOOK TELEGRAM — COMMANDES BOT ─────────────────────────────────────────
+app.post('/telegram-webhook', async (req, res) => {
+  res.sendStatus(200);
+  await tgCommander.processUpdate(req.body, tradeBot, loadBotConfig, saveBotConfig);
 });
 
-// Mettre à jour /api/bot/start pour accepter exchange1/exchange2 dynamiques
-// (overwrite la config du bot avec les exchanges et clés fournis)
+// ── GESTIONNAIRE D'ERREURS GLOBAL ─────────────────────────────────────────────
+// Filet de sécurité final : si une route lève une erreur non interceptée,
+// on renvoie du JSON (jamais la page d'erreur HTML par défaut d'Express,
+// qui ferait planter le .json() côté navigateur).
+app.use((err, req, res, next) => {
+  console.error('⚠️  Erreur route non gérée:', err?.message || err);
+  if (res.headersSent) return next(err);
+  res.status(500).json({ error: err?.message || 'Erreur serveur inattendue' });
+});
+
+// ── DÉMARRAGE ─────────────────────────────────────────────────────────────────
+app.listen(PORT, async () => {
+  console.log(`\n🟢 ArbiScan running → http://localhost:${PORT}`);
+  console.log(`   Exchanges    : ${EXCHANGE_IDS.length} exchanges`);
+  console.log(`   Paires total : ${ALL_PAIRS.length} paires`);
+  if (!ADMIN_KEY) {
+    console.warn('⚠️  ADMIN_KEY non définie — les routes de contrôle du bot (start/stop/report) refuseront toutes les requêtes tant que cette variable n\'est pas configurée.');
+  }
+
+  // Initialiser et démarrer le scanner automatique de signaux
+  autoScanner.init(getPrices, findArbitrageOpportunities, EXCHANGE_IDS);
+  autoScanner.start();
+
+  // ── REDÉMARRAGE AUTOMATIQUE DU BOT ────────────────────────────────────────
+  const savedConfig = loadBotConfig();
+  if (savedConfig && savedConfig.autoRestart) {
+    console.log('🔄 Redémarrage automatique du bot...');
+    try {
+      await tradeBot.start(savedConfig);
+      console.log(`✅ Bot relancé automatiquement sur ${savedConfig.pair || 'multi-paires'}`);
+
+      const { sendTelegram } = require('./telegram');
+      await sendTelegram(`🔄 *ArbiScan Bot — Redémarrage automatique*
+
+Le serveur a redémarré et le bot a été relancé automatiquement.
+
+💎 *Paire :* ${savedConfig.pair || 'Multi-paires'}
+🏦 *Exchanges :* ${savedConfig.exchange1?.toUpperCase()} ↔ ${savedConfig.exchange2?.toUpperCase()}
+🤖 *Mode :* ${savedConfig.dryRun ? '🧪 Simulation' : '💰 Production'}
+
+_Le bot continue de fonctionner en arrière-plan._`);
+
+    } catch(e) {
+      console.error('❌ Échec redémarrage automatique:', e.message);
+      clearBotConfig();
+    }
+  } else {
+    console.log('ℹ Bot non configuré — en attente de démarrage via le site');
+  }
+
+  // Message de démarrage Telegram
+  if (process.env.TELEGRAM_BOT_TOKEN && process.env.TELEGRAM_CHAT_ID) {
+    await sendStartupMessage();
+    await tgCommander.setupWebhook(APP_URL);
+    tgCommander.startKeepAlive(process.env.TELEGRAM_CHAT_ID);
+  }
+});
