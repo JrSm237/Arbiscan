@@ -517,7 +517,6 @@ const T1 = [
   'BOME/USDT',
   'BOND/USDT',
   'BONE/USDT',
-  'BONK/USDT',
   'BOOK/USDT',
   'BOOL/USDT',
   'BOOM/USDT',
