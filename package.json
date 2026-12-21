@@ -1,19 +1,10 @@
 {
   "name": "arbiscan",
-  "version": "2.1.0",
-  "description": "Crypto arbitrage platform — scanner multi-exchanges CCXT + bot de trading automatique + alertes/commandes Telegram",
+  "version": "2.0.0",
+  "description": "ArbiScan — scanner d'arbitrage crypto vérifié (carnets d'ordres, frais, dépôts/retraits), signaux spot et funding futures",
   "main": "src/server.js",
-  "scripts": {
-    "start": "node src/server.js",
-    "dev": "nodemon src/server.js"
-  },
-  "dependencies": {
-    "ccxt": "^4.3.0",
-    "express": "^4.18.2",
-    "cors": "^2.8.5",
-    "dotenv": "^16.3.1"
-  },
-  "devDependencies": {
-    "nodemon": "^3.0.2"
-  }
+  "private": true,
+  "engines": { "node": ">=22" },
+  "scripts": { "start": "node src/server.js", "test": "node --test" },
+  "dependencies": {}
 }

@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: arbiscan
+    runtime: node
+    plan: free
+    buildCommand: "echo 'aucune dépendance à installer'"
+    startCommand: node src/server.js
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: ARBI_KEY
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_CHAT_ID
+        sync: false
+      - key: UPSTASH_REDIS_REST_URL
+        sync: false
+      - key: UPSTASH_REDIS_REST_TOKEN
+        sync: false
+      - key: KEEPALIVE_MIN
+        value: "14"
