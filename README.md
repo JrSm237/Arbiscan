@@ -4,6 +4,8 @@ Scanner d'arbitrage crypto **vérifié** + signaux spot + funding futures. Node 
 
 ## Onglets
 - **Arbitrage** : écarts entre 8 exchanges (Binance, Bybit, OKX, Bitget, Gate, MEXC, HTX, KuCoin), chacun jugé : EXÉCUTABLE / FAIBLE / SUSPECT / PIÈGE / TROP FIN / NON RENTABLE / À VÉRIFIER.
+- **Arbitrage > Triangulaire** : cycles USDT → pièce → BTC/ETH → USDT sur un seul exchange (3 ordres, 3 fois les frais), vérifiés par les carnets.
+- **Arbitrage > Spot vs Futures** : test papier delta-neutre (spot Binance + short perp OKX, levier x1) sur 7 jours, avec journal, funding, stop et rééquilibrage. Aucun ordre réel n'est envoyé.
 - **Marchés** : comparaison d'une pièce sur tous les exchanges, pièces les plus échangées, état des exchanges.
 - **Spot** : signaux EMA 12/50 (filtre EMA 200, RSI), stop 2 ATR, objectifs 1R/2R/3R, taille de position selon ton capital et ton risque.
 - **Futures** : funding des perpétuels (Binance, Bybit, Gate, Bitget) : portage spot + short, et écart entre exchanges.
@@ -17,4 +19,4 @@ Prix nul, carnet croisé, spread trop large, volume 24 h faible, prix périmé (
 Remplace les fichiers du dépôt par ceux de ce dossier (supprime les anciens fichiers, `package-lock.json` et `node_modules` d'abord). Start : `node src/server.js`. Variables optionnelles : `ARBI_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`. Vérifier : `/health`.
 
 ## Limites connues
-Les tests utilisent de fausses données (`npm test`). Pas d'exécution automatique d'ordres : ArbiScan analyse, il ne trade pas.
+Les tests utilisent de fausses données (`npm test`). Pas d'exécution automatique d'ordres : ArbiScan analyse, il ne trade pas (le test Spot vs Futures est simulé).
