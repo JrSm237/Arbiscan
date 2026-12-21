@@ -12,7 +12,7 @@
   };
   const SIG = { buy: 'ACHAT', weak_buy: 'ACHAT FAIBLE', exit: 'SORTIE', trend_up: 'TENDANCE ↑', trend_down: 'TENDANCE ↓' };
 
-  const S = { state: null, view: 'arb', filter: ls.get('arb.filter', 'ok'), q: '', open: new Set(), spot: null, spotTf: ls.get('sp.tf', '4h'), spFilter: ls.get('sp.f', 'signals'), fut: null, futMode: ls.get('fut.m', 'carry'), coin: null, journal: null, err: '' };
+  const S = { arbMode: ls.get('arb.mode', 'ex'), basis: null, state: null, view: 'arb', filter: ls.get('arb.filter', 'ok'), q: '', open: new Set(), spot: null, spotTf: ls.get('sp.tf', '4h'), spFilter: ls.get('sp.f', 'signals'), fut: null, futMode: ls.get('fut.m', 'carry'), coin: null, journal: null, err: '' };
 
   // ------------------------------------------------------------ utilitaires
   const L = (x, d) => x.toLocaleString('fr-FR', { minimumFractionDigits: d, maximumFractionDigits: d });
@@ -50,6 +50,8 @@
     if (v === 'journal') loadJournal();
     if (v === 'settings') { fillSettings(); loadLogs(); }
     if (v === 'markets') loadScreener();
+    if (v === 'arb') renderSeg();
+    if (v === 'arb' && S.arbMode === 'basis') loadBasis();
     render();
   }
 
@@ -78,7 +80,7 @@
 
   function render() {
     if (!S.state) { if (S.view === 'arb') $('#arbList').innerHTML = '<div class="empty">Chargement des exchanges…</div>'; return; }
-    if (S.view === 'arb') renderArb();
+    if (S.view === 'arb') { renderSeg(); if (S.arbMode === 'ex') renderArb(); else if (S.arbMode === 'tri') renderTri(); }
     if (S.view === 'markets') renderHealth();
   }
 
@@ -139,6 +141,98 @@
       <div class="route">Acheter <b>${esc(exName(o.buyEx))}</b> → Vendre <b>${esc(exName(o.sellEx))}</b></div>
       <div class="m3"><div><div class="l">Prix d’achat</div><div class="v">${px(o.buy)}</div></div><div><div class="l">Prix de vente</div><div class="v">${px(o.sell)}</div></div><div><div class="l">Écart brut</div><div class="v">${pct(o.gross)}</div></div></div>
       ${net}${reasons ? `<div class="reasons">${reasons}</div>` : ''}${detail}</div>`;
+  }
+
+
+  // ------------------------------------------------------------ MODES D'ARBITRAGE
+  function renderSeg() {
+    $$('#arbSeg button').forEach((b) => b.classList.toggle('on', b.dataset.m === S.arbMode));
+    $('#arbEx').classList.toggle('hidden', S.arbMode !== 'ex');
+    $('#arbTri').classList.toggle('hidden', S.arbMode !== 'tri');
+    $('#arbBasis').classList.toggle('hidden', S.arbMode !== 'basis');
+  }
+
+  function renderTri() {
+    const list = (S.state && S.state.tri) || [];
+    const box = $('#triList');
+    if (!list.length) { box.innerHTML = '<div class="card empty">Aucun cycle triangulaire proche de la rentabilité pour l’instant. C’est le cas le plus fréquent : les frais de 3 ordres sont plus grands que l’écart.</div>'; return; }
+    box.innerHTML = list.map((o) => {
+      const [lab, vc] = VD[o.verdict] || ['?', 'weak'];
+      const route = o.dir === 'fwd' ? `USDT → ${o.coin} → ${o.bridge} → USDT` : `USDT → ${o.bridge} → ${o.coin} → USDT`;
+      const sim = o.sim;
+      const net = sim
+        ? `<div class="net"><div><div class="l muted" style="font-size:11px">Gain net sur ${usd(sim.capital, 0)}</div><div class="n ${cls(sim.net)}">${pct(sim.netPct, 2, true)}</div></div><div style="text-align:right"><div class="l muted" style="font-size:11px">En dollars</div><div class="v ${cls(sim.net)}" style="font-size:18px;font-weight:700">${usd(sim.net)}</div></div></div>`
+        : `<div class="net"><div><div class="l muted" style="font-size:11px">Net estimé (frais seulement)</div><div class="n ${cls(o.quickNet)}">${pct(o.quickNet, 2, true)}</div></div><div class="muted" style="font-size:12px;text-align:right">non vérifié<br>par les carnets</div></div>`;
+      const reasons = (o.reasons || []).map((r) => `<div class="reason ${o.verdict === 'unprofitable' ? 'bad' : ''}">${esc(r)}</div>`).join('');
+      return `<div class="card opp"><div class="opp-h"><div class="coin">${esc(o.coin)}<small>via ${esc(o.bridge)} · ${esc(exName(o.ex))}</small></div><span class="vd ${vc}">${lab}</span></div>
+        <div class="route">${esc(route)}</div>
+        <div class="m3"><div><div class="l">Écart brut</div><div class="v">${pct(o.gross, 3)}</div></div><div><div class="l">Frais (3 ordres)</div><div class="v">${pct(3 * o.fee, 2)}</div></div><div><div class="l">Net estimé</div><div class="v ${cls(o.quickNet)}">${pct(o.quickNet, 3, true)}</div></div></div>
+        ${net}${reasons ? `<div class="reasons">${reasons}</div>` : ''}</div>`;
+    }).join('');
+  }
+
+  // ------------------------------------------------------------ SPOT vs FUTURES (papier)
+  async function loadBasis() {
+    try { S.basis = await api('/api/basis', { timeout: 15000 }); renderBasis(); }
+    catch (e) { $('#bsMain').innerHTML = `<div class="card empty">${esc(e.message)}</div>`; }
+  }
+
+  function renderBasis() {
+    const B = S.basis; if (!B) return;
+    const { sum: m, live: L, cfg } = B, st = m.stats, a = L.a, q = L.q;
+    const bTime = (t) => (t ? new Date(t).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) : '—');
+    const prog = Math.min(100, (m.days / m.paperDays) * 100);
+    const blocked = a && a.rate < 0, can = a && a.profitReal >= cfg.minProfitPct;
+    const verdict = !a ? '' : can ? (blocked ? '<span class="vd bad">BLOQUÉ : FUNDING NÉGATIF</span>' : m.position ? '<span class="vd warn">POSITION DÉJÀ OUVERTE</span>' : '<span class="vd ok">ENTRÉE POSSIBLE</span>') : '<span class="vd weak">PAS D’ENTRÉE</span>';
+    const posHtml = m.position ? (() => {
+      const p = m.position, cur = a ? a.exit : null, latent = cur == null ? null : p.entrySpread - cur;
+      return `<div class="card" style="margin-top:12px"><h2>Position ouverte (papier)</h2><div class="m3"><div><div class="l">Notionnel</div><div class="v">${usd(p.notional)}</div></div><div><div class="l">Spread à l’entrée</div><div class="v">${pct(p.entrySpread, 3)}</div></div><div><div class="l">Spread de sortie</div><div class="v">${cur == null ? '—' : pct(cur, 3)}</div></div></div>
+        <div class="m3" style="margin-top:10px"><div><div class="l">Gain latent (base)</div><div class="v ${cls(latent)}">${latent == null ? '—' : pct(latent, 3, true)}</div></div><div><div class="l">Funding encaissé</div><div class="v ${cls(p.funding)}">${usd(p.funding, 4)}</div></div><div><div class="l">Ouverte depuis</div><div class="v">${dur((Date.now() - p.openedAt) / 60000)}</div></div></div>
+        <div class="muted" style="font-size:12px;margin-top:10px">Sortie à : spread &lt; ${pct(cfg.exitSpreadPct, 2)}, funding négatif, perte latente ≥ ${pct(cfg.stopPct, 1)} ou ${cfg.maxHours} h.</div></div>`;
+    })() : '';
+    $('#bsMain').innerHTML = `
+      <div class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px"><div><div class="coin">${esc(m.coin)}<small>/USDT</small></div><div class="muted" style="font-size:12px">Long spot Binance · Short perp OKX · x1</div></div>${m.running ? '<span class="vd ok">TEST EN COURS</span>' : '<span class="vd weak">ARRÊTÉ</span>'}</div>
+        <div style="margin-top:12px;font-size:13px">Jour <b>${Math.floor(m.days) + (m.doneDays ? 0 : 1)}</b> sur ${m.paperDays}${m.doneDays ? ' — <b class="up">test de ' + m.paperDays + ' jours terminé</b>' : ''}</div><div class="pbar"><div style="width:${prog}%"></div></div>
+        <div class="btnrow">${m.running ? '<button class="btn danger" data-b="stop">Arrêter</button>' : '<button class="btn primary" data-b="start">' + (m.startedAt ? 'Reprendre' : 'Démarrer le test papier') + '</button>'}<button class="btn red" data-b="reset">Remettre à zéro</button></div>
+        ${L.err ? `<div class="reason bad" style="margin-top:10px">${esc(L.err)}</div>` : ''}${L.fErr ? `<div class="reason" style="margin-top:10px">Funding : ${esc(L.fErr)}</div>` : ''}</div>
+      <div class="card" style="margin-top:12px"><div style="display:flex;justify-content:space-between;align-items:center"><h2 style="margin:0">En direct</h2>${verdict}</div>
+        ${a ? `<div class="live" style="margin-top:12px"><div><div class="l">Binance spot (achat / vente)</div><div class="v">${px(q.spotAsk)} / ${px(q.spotBid)}</div></div><div><div class="l">OKX perp (vente / rachat)</div><div class="v">${px(q.perpBid)} / ${px(q.perpAsk)}</div></div>
+        <div><div class="l">Spread d’entrée</div><div class="v ${cls(a.entry)}">${pct(a.entry, 3, true)}</div></div><div><div class="l">Spread de sortie</div><div class="v">${pct(a.exit, 3)}</div></div>
+        <div><div class="l">Funding OKX (par 8 h)</div><div class="v ${cls(a.rate)}">${L.f ? pct(a.rate, 4, true) : '—'}</div></div><div><div class="l">Prochain funding</div><div class="v">${L.f ? bTime(L.f.time) : '—'}</div></div>
+        <div><div class="l">Profit selon ta formule</div><div class="v ${cls(a.profitUser)}">${pct(a.profitUser, 3, true)}</div></div><div><div class="l">Profit réaliste (frais aller-retour)</div><div class="v ${cls(a.profitReal)}">${pct(a.profitReal, 3, true)}</div></div></div>
+        <div class="muted" style="font-size:12px;margin-top:10px">Seuil d’entrée : profit réaliste ≥ ${pct(cfg.minProfitPct, 2)} et funding ≥ 0. Mis à jour il y a ${ago(L.at)}.</div>` : '<div class="empty">Lecture des prix…</div>'}</div>
+      ${posHtml}
+      <div class="kpis"><div class="card kpi"><div class="l">Binance (USDT)</div><div class="v">${usd(m.bal.binance)}</div></div><div class="card kpi"><div class="l">OKX (USDT)</div><div class="v">${usd(m.bal.okx)}</div></div><div class="card kpi"><div class="l">Capital total</div><div class="v">${usd(m.equity)}</div></div><div class="card kpi"><div class="l">Résultat papier</div><div class="v ${cls(m.pnl)}">${usd(m.pnl, 4)}</div></div></div>
+      ${m.rebalance && m.rebalance.needed ? `<div class="reason bad">Rééquilibrage nécessaire : déplace environ ${usd(m.rebalance.amount)} de ${esc(m.rebalance.from)} vers ${esc(m.rebalance.to)} (un côté est sous 40 % du capital).</div>` : ''}
+      <div class="card"><h2>Statistiques du test</h2>
+        <div class="kv"><span>Lectures du marché</span><span>${st.scans.toLocaleString('fr-FR')}</span></div>
+        <div class="kv"><span>Spread d’entrée : maximum / moyenne</span><span>${st.maxSpread == null ? '—' : pct(st.maxSpread, 3) + ' / ' + pct(st.avgSpread, 3)}</span></div>
+        <div class="kv"><span>Lectures avec spread positif</span><span>${st.scans ? pct((st.positive / st.scans) * 100, 1) : '—'}</span></div>
+        <div class="kv"><span>Occasions au-dessus du seuil</span><span>${st.qualified}</span></div>
+        <div class="kv"><span>Refusées (funding négatif)</span><span>${st.blockedFunding}</span></div>
+        <div class="kv"><span>Trades fermés / gagnants</span><span>${st.trades} / ${st.wins}${st.winRate == null ? '' : ' (' + pct(st.winRate, 0) + ')'}</span></div>
+        <div class="kv"><span>Résultat net des trades</span><span class="${cls(st.net)}">${usd(st.net, 4)}</span></div>
+        <div class="kv"><span>Funding encaissé / payé</span><span>${usd(st.fundingReceived, 4)} / ${usd(st.fundingPaid, 4)}</span></div></div>
+      <div class="card" style="margin-top:12px"><h2>Trades papier</h2>${m.trades.length ? m.trades.map((t) => `<div class="row"><div class="grow"><div class="t1">${usd(t.notional)} <span class="muted" style="font-weight:400;font-size:12px">${esc(t.reason)}</span></div><div class="muted" style="font-size:12px">${new Date(t.openedAt).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })} → ${dur((t.closedAt - t.openedAt) / 60000)} · entrée ${pct(t.entrySpread, 3)} · base ${usd(t.basisPnl, 4)} · funding ${usd(t.funding, 4)} · frais ${usd(-t.fees, 4)}</div></div><div style="text-align:right;font-weight:700" class="${cls(t.net)}">${usd(t.net, 4)}<div class="muted" style="font-size:12px;font-weight:400">${pct(t.netPct, 3, true)}</div></div></div>`).join('') : '<div class="empty">Aucun trade pour l’instant. C’est normal : un spread assez grand pour couvrir 0,30 % de frais est rare sur XRP.</div>'}</div>
+      <div class="card" style="margin-top:12px"><h2>Journal des occasions</h2>${m.opps.length ? m.opps.map((o) => `<div class="row"><div class="grow"><div class="t1" style="font-size:13px">${esc(o.action)}</div><div class="muted" style="font-size:12px">${new Date(o.t).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })} · spread ${pct(o.spread, 3)} · funding ${pct(o.funding, 4, true)}</div></div><div style="text-align:right"><div class="v ${cls(o.profitReal)}" style="font-weight:700">${pct(o.profitReal, 3, true)}</div><div class="muted" style="font-size:11px">ta formule ${pct(o.profitUser, 3, true)}</div></div></div>`).join('') : '<div class="empty">Aucune occasion au-dessus du seuil depuis le début du test.</div>'}</div>`;
+    const c = cfg, set = (id, v) => { const el = $(id); if (document.activeElement !== el) el.value = v; };
+    set('#bCoin', c.coin); set('#bTrade', c.tradePct); set('#bBin', c.binanceUsd); set('#bOkx', c.okxUsd); set('#bMin', c.minProfitPct); set('#bExit', c.exitSpreadPct);
+    set('#bStop', c.stopPct); set('#bHours', c.maxHours); set('#bFeeS', c.spotFeePct); set('#bFeeP', c.perpFeePct); set('#bRisk', c.riskPct); set('#bDays', c.paperDays);
+    ['#bCoin', '#bBin', '#bOkx'].forEach((id) => { $(id).disabled = m.running || Boolean(m.position); });
+  }
+
+  async function basisAction(act) {
+    if (act === 'reset' && !confirm('Remettre le test à zéro ? Les trades et le journal seront effacés.')) return;
+    try { await api('/api/basis/' + act, { method: 'POST', body: '{}' }); await loadBasis(); }
+    catch (e) { alert(e.status === 401 ? 'Clé requise (Réglages).' : e.message); }
+  }
+
+  async function saveBasis() {
+    const num = (id) => Number($(id).value), msg = $('#bMsg');
+    const body = { basis: { coin: $('#bCoin').value.trim(), tradePct: num('#bTrade'), binanceUsd: num('#bBin'), okxUsd: num('#bOkx'), minProfitPct: num('#bMin'), exitSpreadPct: num('#bExit'), stopPct: num('#bStop'), maxHours: num('#bHours'), spotFeePct: num('#bFeeS'), perpFeePct: num('#bFeeP'), riskPct: num('#bRisk'), paperDays: num('#bDays') } };
+    msg.style.color = 'var(--muted)'; msg.textContent = 'Enregistrement…';
+    try { await api('/api/settings', { method: 'POST', body: JSON.stringify(body) }); msg.style.color = 'var(--up)'; msg.textContent = 'Enregistré.'; await loadBasis(); }
+    catch (e) { msg.style.color = 'var(--down)'; msg.textContent = e.status === 401 ? 'Clé incorrecte ou manquante.' : e.message; }
   }
 
   // ------------------------------------------------------------ MARCHÉS
@@ -241,7 +335,7 @@
     try { S.journal = await api('/api/journal', { timeout: 15000 }); } catch (e) { $('#jList').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
     const j = S.journal, s = j.stats;
     $('#jKpis').innerHTML = `<div class="card kpi"><div class="l">Exécutables détectées</div><div class="v">${s.ok || 0}</div></div><div class="card kpi"><div class="l">Pièges repérés</div><div class="v">${s.traps || 0}</div></div><div class="card kpi"><div class="l">Meilleur net</div><div class="v up">${s.best ? pct(s.best) : '—'}</div></div><div class="card kpi"><div class="l">Gain net moyen</div><div class="v">${j.items.length ? pct(j.items.reduce((a, b) => a + b.net, 0) / j.items.length) : '—'}</div></div>`;
-    $('#jList').innerHTML = j.items.length ? j.items.slice(0, 100).map((x) => `<div class="row"><div class="grow"><div class="t1">${esc(x.coin)} <span class="muted" style="font-weight:400;font-size:12px">${esc(exName(x.buyEx))} → ${esc(exName(x.sellEx))}</span></div><div class="muted" style="font-size:12px">${new Date(x.t).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })} · brut ${pct(x.gross)} · visible ${dur(x.age)}</div></div><div style="text-align:right"><div class="up" style="font-weight:700">${pct(x.net, 2, true)}</div><div class="muted" style="font-size:12px">${usd(x.netUsd)} / ${usd(x.capital, 0)}</div></div></div>`).join('') : '<div class="empty">Rien pour l’instant. Les opportunités exécutables s’inscrivent ici automatiquement : utilise ce journal pour juger, après quelques jours, si l’arbitrage vaut le coup avec ton capital.</div>';
+    $('#jList').innerHTML = j.items.length ? j.items.slice(0, 100).map((x) => `<div class="row"><div class="grow"><div class="t1">${esc(x.coin)} <span class="muted" style="font-weight:400;font-size:12px">${x.kind === 'tri' ? 'triangulaire · ' + esc(exName(x.buyEx)) : esc(exName(x.buyEx)) + ' → ' + esc(exName(x.sellEx))}</span></div><div class="muted" style="font-size:12px">${new Date(x.t).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })} · brut ${pct(x.gross)} · visible ${dur(x.age)}</div></div><div style="text-align:right"><div class="up" style="font-weight:700">${pct(x.net, 2, true)}</div><div class="muted" style="font-size:12px">${usd(x.netUsd)} / ${usd(x.capital, 0)}</div></div></div>`).join('') : '<div class="empty">Rien pour l’instant. Les opportunités exécutables s’inscrivent ici automatiquement : utilise ce journal pour juger, après quelques jours, si l’arbitrage vaut le coup avec ton capital.</div>';
   }
 
   // ------------------------------------------------------------ RÉGLAGES
@@ -284,6 +378,8 @@
   document.addEventListener('click', (e) => {
     const t = e.target;
     const nav = t.closest('.navb'); if (nav) return go(nav.dataset.v);
+    const seg = t.closest('#arbSeg button'); if (seg) { S.arbMode = seg.dataset.m; ls.set('arb.mode', S.arbMode); renderSeg(); if (S.arbMode === 'basis') loadBasis(); else render(); return; }
+    const bb = t.closest('[data-b]'); if (bb) return basisAction(bb.dataset.b);
     const chip = t.closest('#arbChips button');
     if (chip) {
       if (chip.dataset.f === 'q') { const q = S.q ? '' : (prompt('Pièce à rechercher (ex. OP)') || ''); S.q = q.trim().toUpperCase(); }
@@ -300,6 +396,7 @@
   $('#coinGo').addEventListener('click', () => showCoin($('#coinQ').value));
   $('#coinQ').addEventListener('keydown', (e) => { if (e.key === 'Enter') showCoin($('#coinQ').value); });
   $('#sSave').addEventListener('click', saveSettings);
+  $('#bSave').addEventListener('click', saveBasis);
   $('#spBal').addEventListener('input', () => { ls.set('sp.bal', $('#spBal').value); renderSpot(); });
   $('#spRisk').addEventListener('input', () => { ls.set('sp.risk', $('#spRisk').value); renderSpot(); });
   $('#jClear').addEventListener('click', async () => { if (!confirm('Effacer tout le journal ?')) return; try { await api('/api/journal/clear', { method: 'POST', body: '{}' }); loadJournal(); } catch (e) { alert(e.status === 401 ? 'Clé requise (Réglages).' : e.message); } });
@@ -315,6 +412,7 @@
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
   go(['arb', 'markets', 'spot', 'fut', 'journal', 'settings'].includes(ls.get('arb.view', 'arb')) ? ls.get('arb.view', 'arb') : 'arb');
   poll();
+  setInterval(() => { if (!document.hidden && S.view === 'arb' && S.arbMode === 'basis') loadBasis(); }, 2500);
   setInterval(() => { if (!document.hidden) { poll(); if (S.view === 'markets') loadScreener(); } }, 6000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
 })();

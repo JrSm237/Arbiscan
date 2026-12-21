@@ -211,3 +211,7 @@ textarea{width:100%}
 @media (max-width:420px){.m3{gap:6px}.net .n{font-size:22px}}
 .top h1{display:none}
 @media (min-width:900px){.top h1{display:block}}
+.pbar{height:8px;border-radius:999px;background:var(--line);overflow:hidden;margin-top:6px}.pbar>div{height:8px;background:var(--accent)}
+.btnrow{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}.btnrow .btn{flex:1 1 120px}
+.live{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.live .v{font-size:16px;font-weight:700;font-variant-numeric:tabular-nums}.live .l{font-size:11px;color:var(--muted)}

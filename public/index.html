@@ -43,6 +43,8 @@
 
     <!-- ARBITRAGE -->
     <section class="view" id="v-arb">
+      <div class="seg full" id="arbSeg" style="margin-bottom:12px"><button data-m="ex">Entre exchanges</button><button data-m="tri">Triangulaire</button><button data-m="basis">Spot vs Futures</button></div>
+      <div id="arbEx">
       <div class="kpis" id="arbKpis"></div>
       <details class="card howto">
         <summary>Comment lire les verdicts</summary>
@@ -57,6 +59,34 @@
       </details>
       <div class="chips" id="arbChips"></div>
       <div id="arbList"></div>
+      </div>
+      <div id="arbTri" class="hidden">
+        <div class="notice" style="margin-bottom:12px">Triangulaire : tout se passe sur <b>un seul exchange</b>, sans transfert (USDT → pièce → BTC ou ETH → USDT). Il faut enchaîner 3 ordres, donc 3 fois les frais. Les gains réels sont rares et petits : les robots professionnels les ferment en quelques millisecondes.</div>
+        <div id="triList"></div>
+      </div>
+      <div id="arbBasis" class="hidden">
+        <div class="notice" style="margin-bottom:12px"><b>Mode papier</b> : aucun argent réel, aucun ordre envoyé. Spot XRP sur Binance + short du perpétuel sur OKX (levier x1), pour gagner sur l’écart de prix sans parier sur la direction.</div>
+        <div id="bsMain"></div>
+        <details class="card" id="bsCfgBox" style="margin-top:12px"><summary>Réglages du test papier</summary>
+          <div class="fgrid" style="margin-top:12px">
+            <div><label class="f" for="bCoin">Pièce</label><input type="text" id="bCoin" autocapitalize="characters" spellcheck="false"></div>
+            <div><label class="f" for="bTrade">Part du capital par trade (%)</label><input type="number" id="bTrade" inputmode="decimal"></div>
+            <div><label class="f" for="bBin">Capital Binance (USDT)</label><input type="number" id="bBin" inputmode="decimal"></div>
+            <div><label class="f" for="bOkx">Capital OKX (USDT)</label><input type="number" id="bOkx" inputmode="decimal"></div>
+            <div><label class="f" for="bMin">Profit net minimum (%)</label><input type="number" id="bMin" inputmode="decimal" step="0.05"></div>
+            <div><label class="f" for="bExit">Sortie sous le spread de (%)</label><input type="number" id="bExit" inputmode="decimal" step="0.01"></div>
+            <div><label class="f" for="bStop">Stop d’urgence (%)</label><input type="number" id="bStop" inputmode="decimal" step="0.1"></div>
+            <div><label class="f" for="bHours">Durée max (h)</label><input type="number" id="bHours" inputmode="decimal"></div>
+            <div><label class="f" for="bFeeS">Frais spot Binance (%)</label><input type="number" id="bFeeS" inputmode="decimal" step="0.01"></div>
+            <div><label class="f" for="bFeeP">Frais perp OKX (%)</label><input type="number" id="bFeeP" inputmode="decimal" step="0.01"></div>
+            <div><label class="f" for="bRisk">Risque max par trade (% du capital)</label><input type="number" id="bRisk" inputmode="decimal" step="0.1"></div>
+            <div><label class="f" for="bDays">Durée du test (jours)</label><input type="number" id="bDays" inputmode="decimal"></div>
+          </div>
+          <button class="btn primary block" id="bSave" style="margin-top:12px">Enregistrer</button>
+          <div class="muted" style="font-size:12px;margin-top:8px">Pièce et capitaux ne changent qu’à l’arrêt du test, puis « Remettre à zéro » pour repartir avec les nouveaux montants.</div>
+          <div class="err" id="bMsg" role="status"></div>
+        </details>
+      </div>
     </section>
 
     <!-- MARCHÉS -->
