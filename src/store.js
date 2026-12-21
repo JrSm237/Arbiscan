@@ -2,6 +2,7 @@
 const fs = require('fs');
 const path = require('path');
 const { DEFAULT_SETTINGS } = require('./config');
+const basis = require('./basis');
 
 // Persistance JSON. Sur Render gratuit le disque est éphémère : renseigne UPSTASH_REDIS_REST_URL/TOKEN
 // (gratuit) pour garder réglages et journal après chaque redéploiement.
@@ -10,7 +11,7 @@ class Store {
     this.remote = remote.url && remote.token ? remote : null;
     this.key = 'arbiscan:data';
     this.file = path.join(dir, 'arbiscan.json');
-    this.data = { settings: clone(DEFAULT_SETTINGS), journal: [], stats: { ok: 0, traps: 0, best: 0 } };
+    this.data = { settings: clone(DEFAULT_SETTINGS), journal: [], stats: { ok: 0, traps: 0, best: 0 }, basis: basis.freshState(DEFAULT_SETTINGS.basis) };
     this.remoteError = null;
     this._t = null;
   }
@@ -18,10 +19,13 @@ class Store {
   apply(raw) {
     const d = this.data, s = raw.settings || {};
     d.settings = { ...clone(DEFAULT_SETTINGS), ...s };
-    for (const k of ['exchanges', 'fees', 'futFees', 'alerts', 'futures', 'spot']) d.settings[k] = { ...DEFAULT_SETTINGS[k], ...(s[k] || {}) };
+    for (const k of ['exchanges', 'fees', 'futFees', 'alerts', 'futures', 'spot', 'basis']) d.settings[k] = { ...DEFAULT_SETTINGS[k], ...(s[k] || {}) };
     if (!Array.isArray(d.settings.blacklist)) d.settings.blacklist = [];
     d.journal = Array.isArray(raw.journal) ? raw.journal.slice(-500) : [];
     d.stats = { ...d.stats, ...(raw.stats || {}) };
+    const fresh = basis.freshState(d.settings.basis), rb = raw.basis || {};
+    d.basis = { ...fresh, ...rb, stats: { ...fresh.stats, ...(rb.stats || {}) }, bal: { ...fresh.bal, ...(rb.bal || {}) }, start: { ...fresh.start, ...(rb.start || {}) } };
+    for (const k of ['trades', 'opps']) if (!Array.isArray(d.basis[k])) d.basis[k] = [];
   }
   async _cmd(args) {
     const r = await fetch(this.remote.url, { method: 'POST', headers: { authorization: `Bearer ${this.remote.token}`, 'content-type': 'application/json' }, body: JSON.stringify(args), signal: AbortSignal.timeout(10000) });

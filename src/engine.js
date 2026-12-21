@@ -3,6 +3,7 @@ const real = require('./exchanges');
 const arb = require('./arb');
 const fut = require('./futures');
 const spot = require('./spot');
+const basis = require('./basis');
 
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const BOOK_TTL = 20000, WALLET_TTL = 10 * 60000, SPOT_TTL = 5 * 60000, FUT_TTL = 60000;
@@ -23,6 +24,7 @@ class Engine {
     this.health = {};           // id -> { ok, ms, count, err, at }
     this.scan = { at: 0, ms: 0, coins: 0, rejected: {}, n: 0 };
     this.opps = [];
+    this.tri = [];
     this.seen = new Map();      // key -> { first, last }
     this.vcache = new Map();    // key -> { at, v }
     this.wcache = new Map();    // ex|coin -> { at, v }
@@ -33,6 +35,8 @@ class Engine {
     this.futCache = { at: 0, data: null, health: {} };
     this.timer = null; this.running = false; this.busy = false;
     this.logs = [];
+    this.bLive = { q: null, a: null, f: null, at: 0, fAt: 0, err: null };
+    this.bTimer = null; this.bBusy = false; this.bLastErr = '';
   }
 
   get cfg() { return this.store.data.settings; }
@@ -86,9 +90,51 @@ class Engine {
       });
       opps.sort((a, b) => arb.VERDICTS[a.verdict].rank - arb.VERDICTS[b.verdict].rank || (b.sim ? b.sim.netPrePct : b.quickNet - 5) - (a.sim ? a.sim.netPrePct : a.quickNet - 5));
       this.opps = opps;
+      this.tri = await this.scanTri(live).catch((e) => { this.log('warn', `triangulaire : ${e.message}`); return []; });
       this.scan = { at: now, ms: now - t0, coins: det.coins, rejected: det.rejected, n: this.scan.n + 1 };
       await this.notify(opps);
     } finally { this.busy = false; }
+  }
+
+  // ------------------------------------------------------------ arbitrage triangulaire
+  async scanTri(live) {
+    const all = [];
+    for (const [ex, map] of Object.entries(live)) all.push(...arb.detectTri(map, ex, this.cfg, this.cfg.fees[ex] ?? 0.1));
+    all.sort((a, b) => b.quickNet - a.quickNet);
+    const top = all.slice(0, 40);
+    const sims = new Map();
+    await pool(top.slice(0, 6), 3, async (c) => { sims.set(c.key, await this.verifyTri(c)); });
+    const out = top.map((c) => {
+      const v = sims.get(c.key), sim = v && !v.error ? v.sim : null;
+      const j = arb.judgeTri(c, sim, this.cfg);
+      if (v && v.error) j.reasons.unshift(`Carnet indisponible (${v.error.message || v.error})`);
+      return { ...c, sim, verified: Boolean(sim), verdict: j.verdict, reasons: j.reasons, X: c.coin };
+    });
+    out.sort((a, b) => arb.VERDICTS[a.verdict].rank - arb.VERDICTS[b.verdict].rank || (b.sim ? b.sim.netPct : b.quickNet - 5) - (a.sim ? a.sim.netPct : a.quickNet - 5));
+    const now = Date.now(), st = this.store.data;
+    for (const o of out) {
+      if (o.verdict !== 'ok' || now - (this.journaled.get(o.key) || 0) < 10 * 60000) continue;
+      this.journaled.set(o.key, now);
+      st.journal.push({ t: now, kind: 'tri', coin: `${o.coin}/${o.bridge}`, buyEx: o.ex, sellEx: o.ex, gross: +o.gross.toFixed(3), net: +o.sim.netPct.toFixed(3), netUsd: +o.sim.net.toFixed(3), capital: this.cfg.capital, best: 0, age: 0 });
+      if (st.journal.length > 500) st.journal.shift();
+      st.stats.ok++; st.stats.best = Math.max(st.stats.best || 0, +o.sim.netPct.toFixed(3));
+      this.store.save();
+    }
+    return out;
+  }
+
+  async verifyTri(c) {
+    const hit = this.vcache.get(c.key);
+    if (hit && Date.now() - hit.at < 15000) return hit.v;
+    let v;
+    try {
+      const B = this.ex.BOOKS[c.ex];
+      const [u, cc, b] = await Promise.all([B(c.coin, 'USDT'), B(c.coin, c.bridge), B(c.bridge, 'USDT')]);
+      if (![u, cc, b].every((x) => x.asks.length && x.bids.length)) throw new Error('carnet vide');
+      v = { at: Date.now(), sim: arb.simulateTri({ u, c: cc, b }, c.dir, this.cfg.capital, c.fee) };
+    } catch (e) { v = { error: e }; }
+    this.vcache.set(c.key, { at: Date.now(), v });
+    return v;
   }
 
   // ------------------------------------------------------------ vérification d'un candidat
@@ -164,7 +210,7 @@ class Engine {
 
   state() {
     return {
-      scan: this.scan, exchanges: this.exchangeList(), opps: this.opps, stats: this.store.data.stats,
+      scan: this.scan, exchanges: this.exchangeList(), opps: this.opps, tri: this.tri.slice(0, 30), stats: this.store.data.stats,
       telegram: { linked: this.tg.linked, error: this.tg.lastError }, storage: { remote: Boolean(this.store.remote), error: this.store.remoteError },
       now: Date.now(),
     };
@@ -242,6 +288,64 @@ class Engine {
     try { return await run; } finally { delete this.futCache.pending; }
   }
 
+  // ------------------------------------------------------------ spot vs futures (papier)
+  get bs() { return this.store.data.basis; }
+  basisStart() {
+    const s = this.bs;
+    s.running = true;
+    if (!s.startedAt) s.startedAt = Date.now();
+    this.store.save();
+    this.basisLoop();
+  }
+  basisStop() {
+    const s = this.bs;
+    if (s.position && this.bLive.q) { const a = basis.analyze(this.bLive.q, this.bLive.f, this.cfg.basis); const t = basis.close(s, this.bLive.q, a, this.cfg.basis, Date.now(), 'Arrêt manuel'); this.log('info', `papier : position fermée à l’arrêt (${t.net.toFixed(4)} $)`); }
+    s.running = false;
+    clearTimeout(this.bTimer);
+    this.store.save();
+  }
+  basisReset() {
+    clearTimeout(this.bTimer);
+    this.store.data.basis = basis.freshState(this.cfg.basis);
+    this.bLive = { q: null, a: null, f: null, at: 0, fAt: 0, err: null };
+    this.store.save();
+  }
+  basisLoop() {
+    clearTimeout(this.bTimer);
+    if (!this.bs.running) return;
+    this.basisTick().finally(() => { if (this.bs.running) { this.bTimer = setTimeout(() => this.basisLoop(), 2000); } });
+  }
+  async basisFetch() { // une lecture : prix toutes les 2 s, funding toutes les 30 s
+    const cfg = this.cfg.basis, L = this.bLive;
+    const needF = Date.now() - L.fAt > 30000;
+    const [q, f] = await Promise.all([this.ex.basisQuotes(cfg.coin), needF ? this.ex.okxFunding(cfg.coin).catch((e) => { L.fErr = e.message; return null; }) : null]);
+    L.q = q; L.at = Date.now(); L.err = null;
+    if (f) { L.f = f; L.fAt = Date.now(); L.fErr = null; }
+    L.a = basis.analyze(q, L.f, cfg);
+    return L;
+  }
+  async basisTick() {
+    if (this.bBusy) return;
+    this.bBusy = true;
+    try {
+      const L = await this.basisFetch();
+      const ev = basis.step(this.bs, L.q, L.f, this.cfg.basis, Date.now());
+      for (const e of ev) {
+        if (e.type === 'entry') this.log('info', `papier : ENTRÉE ${this.cfg.basis.coin} spread ${e.analysis.entry.toFixed(3)} %`);
+        else this.log('info', `papier : SORTIE (${e.trade.reason}) net ${e.trade.net.toFixed(4)} $`);
+      }
+      if (ev.length || Date.now() - (this.bSavedAt || 0) > 30000) { this.bSavedAt = Date.now(); this.store.save(); }
+    } catch (e) {
+      this.bLive.err = e.message;
+      if (e.message !== this.bLastErr) { this.bLastErr = e.message; this.log('warn', `papier : ${e.message}`); }
+    } finally { this.bBusy = false; }
+  }
+  async basisSnapshot() {
+    if (!this.bs.running && Date.now() - this.bLive.at > 3000) { try { await this.basisFetch(); } catch (e) { this.bLive.err = e.message; } }
+    const L = this.bLive;
+    return { cfg: this.cfg.basis, sum: basis.summary(this.bs, this.cfg.basis, Date.now()), live: { q: L.q, a: L.a, f: L.f, at: L.at, err: L.err, fErr: L.fErr || null } };
+  }
+
   // ------------------------------------------------------------ réglages
   setSettings(p) {
     const s = this.cfg, num = (v, lo, hi, d) => { const x = Number(v); return Number.isFinite(x) ? Math.min(hi, Math.max(lo, x)) : d; };
@@ -261,6 +365,13 @@ class Engine {
     if (p.alerts) { const a = p.alerts; if ('on' in a) s.alerts.on = Boolean(a.on); if (a.minNetPct != null) s.alerts.minNetPct = num(a.minNetPct, 0, 50, s.alerts.minNetPct); if (a.cooldownMin != null) s.alerts.cooldownMin = num(a.cooldownMin, 1, 1440, s.alerts.cooldownMin); }
     if (p.futures && p.futures.minVol != null) { s.futures.minVol = num(p.futures.minVol, 0, 1e10, s.futures.minVol); this.futCache = { at: 0, data: null }; }
     if (p.spot) { if (['1h', '4h', '1d'].includes(p.spot.tf)) s.spot.tf = p.spot.tf; if (p.spot.count != null) { s.spot.count = Math.round(num(p.spot.count, 5, 60, s.spot.count)); this.spotCache = {}; } }
+    if (p.basis) {
+      const b = p.basis, t = s.basis, run = this.bs.running || this.bs.position;
+      if (typeof b.coin === 'string' && /^[A-Za-z0-9]{2,10}$/.test(b.coin) && !run) t.coin = b.coin.toUpperCase();
+      const keys = { tradePct: [5, 100], minProfitPct: [0, 20], spotFeePct: [0, 1], perpFeePct: [0, 1], exitSpreadPct: [0, 5], stopPct: [0.1, 10], maxHours: [1, 720], riskPct: [0.1, 5], paperDays: [1, 90] };
+      for (const [k, [lo, hi]] of Object.entries(keys)) if (b[k] != null) t[k] = num(b[k], lo, hi, t[k]);
+      if (!run) { if (b.binanceUsd != null) t.binanceUsd = num(b.binanceUsd, 5, 1e6, t.binanceUsd); if (b.okxUsd != null) t.okxUsd = num(b.okxUsd, 5, 1e6, t.okxUsd); }
+    }
     this.vcache.clear();
     this.store.save();
     return s;

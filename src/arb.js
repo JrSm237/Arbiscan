@@ -170,4 +170,55 @@ function judge(c, v, cfg, ageMin = 0) {
   return { verdict: 'ok', reasons, flags };
 }
 
-module.exports = { detect, rejectQuote, buyWithQuote, sellBase, simulate, bestSize, judge, VERDICTS, median, mid, spreadPct };
+// ---------------------------------------------------------------- arbitrage triangulaire (un seul exchange, aucun transfert)
+// USDT -> X -> B -> USDT (B = BTC ou ETH) dans les deux sens, à partir des meilleurs prix achat/vente
+function detectTri(map, ex, cfg, fee) {
+  const cross = map && map.cross;
+  if (!cross || !cross.size) return [];
+  const ok = (q) => q && q.bid > 0 && q.ask >= q.bid && spreadPct(q) <= cfg.maxSpreadPct && !(q.last > 0 && Math.abs(q.last - mid(q)) / mid(q) > Math.max(0.02, (3 * spreadPct(q)) / 100));
+  const black = new Set((cfg.blacklist || []).map((x) => x.toUpperCase()));
+  const out = [];
+  for (const [pair, qc] of cross) {
+    const [X, B] = pair.split('/');
+    const u = map.get(X), bu = map.get(B);
+    if (!u || !bu || black.has(X) || !ok(u) || !ok(qc) || !ok(bu) || u.vol < cfg.minVolume) continue;
+    const fwd = (1 / u.ask) * qc.bid * bu.bid - 1;      // acheter X en USDT, le vendre en B, vendre B en USDT
+    const rev = u.bid / (bu.ask * qc.ask) - 1;          // acheter B en USDT, acheter X avec B, vendre X en USDT
+    const dir = fwd >= rev ? 'fwd' : 'rev', gross = Math.max(fwd, rev) * 100;
+    const quickNet = gross - 3 * fee;
+    if (quickNet < -0.2) continue;
+    out.push({ key: `${ex}|${X}|${B}|${dir}`, ex, coin: X, bridge: B, dir, gross, quickNet, fee, vol: u.vol });
+  }
+  out.sort((a, b) => b.quickNet - a.quickNet);
+  return out.slice(0, 30);
+}
+
+// books : { u: X/USDT, c: X/B, b: B/USDT } ; renvoie le résultat net pour `capital` USDT en parcourant les carnets
+function simulateTri(books, dir, capital, fee) {
+  const f = 1 - fee / 100;
+  let out, filled;
+  if (dir === 'fwd') {
+    const a = buyWithQuote(books.u.asks, capital);
+    const s = sellBase(books.c.bids, a.base * f);
+    const t = sellBase(books.b.bids, s.quote * f);
+    out = t.quote * f; filled = a.filled && s.filled && t.filled;
+  } else {
+    const a = buyWithQuote(books.b.asks, capital);
+    const c = buyWithQuote(books.c.asks, a.base * f);
+    const t = sellBase(books.u.bids, c.base * f);
+    out = t.quote * f; filled = a.filled && c.filled && t.filled;
+  }
+  return { capital, out, net: out - capital, netPct: ((out - capital) / capital) * 100, filled };
+}
+
+function judgeTri(c, sim, cfg) {
+  const reasons = [];
+  if (!sim) return { verdict: 'unverified', reasons };
+  if (!sim.filled) { reasons.push(`Profondeur insuffisante pour ${cfg.capital} $ sur l’un des trois carnets`); return { verdict: 'thin', reasons }; }
+  if (sim.net <= 0) { reasons.push(`Après frais (3 ordres) et glissement : ${sim.net.toFixed(2)} $`); return { verdict: 'unprofitable', reasons }; }
+  if (sim.netPct < cfg.minNetPct) { reasons.push(`Gain net ${sim.netPct.toFixed(2)} % sous le seuil de ${cfg.minNetPct} %`); return { verdict: 'weak', reasons }; }
+  reasons.push('Trois ordres au marché à enchaîner en quelques secondes : le prix peut bouger entre deux ordres.');
+  return { verdict: 'ok', reasons };
+}
+
+module.exports = { detectTri, simulateTri, judgeTri, detect, rejectQuote, buyWithQuote, sellBase, simulate, bestSize, judge, VERDICTS, median, mid, spreadPct };
