@@ -84,3 +84,49 @@ test('coin() et screener()', async () => {
   assert.strictEqual(eng.screener()[0].venues, 2);
   assert.strictEqual(eng.coin('NOPE').rows.length, 0);
 });
+
+test('scan triangulaire : détecte, vérifie par les carnets et journalise', async () => {
+  const mk3 = (bid, ask) => ({ bid, ask, last: (bid + ask) / 2, vol: 1e6, bidQty: null, askQty: null, chg: 0 });
+  const map = new Map([['BTC', mk3(99999, 100000)], ['X', mk3(9.99, 10.0)]]);
+  map.cross = new Map([['X/BTC', mk3(0.000101, 0.000102)]]);
+  const bk = { 'X|USDT': { asks: [[10, 1e6]], bids: [[9.99, 1e6]] }, 'X|BTC': { asks: [[0.000102, 1e6]], bids: [[0.000101, 1e6]] }, 'BTC|USDT': { asks: [[100000, 100]], bids: [[99999, 100]] } };
+  const { eng, store } = fake({ SPOT_IDS: ['a'], SPOT: { a: { name: 'A', url: '', tickers: async () => map } }, BOOKS: { a: async (b, q = 'USDT') => bk[`${b}|${q}`] } });
+  await eng.scanOnce();
+  assert.strictEqual(eng.tri.length, 1);
+  assert.strictEqual(eng.tri[0].verdict, 'ok');
+  assert.ok(eng.tri[0].sim.netPct > 0.5);
+  assert.strictEqual(store.data.journal.filter((j) => j.kind === 'tri').length, 1);
+  assert.strictEqual(eng.state().tri.length, 1);
+});
+
+test('papier spot vs futures : entrée, funding, sortie, arrêt manuel, persistance', async () => {
+  let px = { spotBid: 2, spotAsk: 2.0002, perpBid: 2.02, perpAsk: 2.0202 }, fund = { rate: 0.0002, time: 5000 };
+  const { eng, store } = fake({ basisQuotes: async () => ({ ...px, t: Date.now() }), okxFunding: async () => fund });
+  store.data.settings.basis = { ...store.data.settings.basis };
+  eng.bLive.fAt = 0;
+  eng.bs.running = true; eng.bs.startedAt = Date.now();
+  await eng.basisTick();
+  assert.ok(eng.bs.position, 'position ouverte');
+  assert.ok(eng.bs.position.notional <= 5.0001);
+  px = { spotBid: 2.0001, spotAsk: 2.0003, perpBid: 2.0003, perpAsk: 2.0005 }; // le spread se referme
+  await eng.basisTick();
+  assert.strictEqual(eng.bs.position, null);
+  assert.strictEqual(eng.bs.trades.length, 1);
+  assert.ok(eng.bs.trades[0].net > 0);
+  const snap = await eng.basisSnapshot();
+  assert.strictEqual(snap.sum.stats.trades, 1);
+  assert.ok(Math.abs(snap.sum.equity - 20 - eng.bs.trades[0].net) < 1e-6);
+  // arrêt manuel avec position ouverte : fermée proprement
+  px = { spotBid: 2, spotAsk: 2.0002, perpBid: 2.02, perpAsk: 2.0202 };
+  eng.bLive.fAt = Date.now() + 1e9; // ne pas relire le funding
+  eng.bs.fundingTime = 0; await eng.basisTick();
+  assert.ok(eng.bs.position);
+  eng.basisStop();
+  assert.strictEqual(eng.bs.position, null);
+  assert.strictEqual(eng.bs.trades[1].reason, 'Arrêt manuel');
+  assert.strictEqual(eng.bs.running, false);
+  // réglages : bornes et verrou quand un test tourne
+  eng.setSettings({ basis: { tradePct: 500, coin: 'sol' } });
+  assert.strictEqual(store.data.settings.basis.tradePct, 100);
+  assert.strictEqual(store.data.settings.basis.coin, 'SOL');
+});

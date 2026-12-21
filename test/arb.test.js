@@ -114,3 +114,40 @@ test('spot EMA 12/50 : croisement haussier détecté, tendance baissière sinon'
   assert.strictEqual(d.state, 'trend_down');
   assert.strictEqual(spot.analyze(mkc([1, 2, 3])), null);
 });
+
+test('triangulaire : détection dans les deux sens, frais de 3 ordres', () => {
+  const mk2 = (bid, ask, extra = {}) => ({ bid, ask, last: (bid + ask) / 2, vol: 1e6, ...extra });
+  // BTC = 100 000 $, X = 10 $ ; X/BTC cotée trop cher en BTC : acheter X en USDT, le vendre en BTC, vendre le BTC
+  const map = new Map([['BTC', mk2(99999, 100000)], ['X', mk2(9.99, 10.0)]]);
+  map.cross = new Map([['X/BTC', mk2(0.000101, 0.000102)]]);
+  const t = arb.detectTri(map, 'bin', { ...cfg }, 0.1);
+  assert.strictEqual(t.length, 1);
+  assert.strictEqual(t[0].dir, 'fwd');
+  assert.ok(Math.abs(t[0].gross - ((1 / 10) * 0.000101 * 99999 - 1) * 100) < 1e-9);
+  assert.ok(Math.abs(t[0].quickNet - (t[0].gross - 0.3)) < 1e-9);
+  // marché cohérent : rien à gagner
+  const m2 = new Map([['BTC', mk2(99999, 100000)], ['X', mk2(9.99, 10.0)]]);
+  m2.cross = new Map([['X/BTC', mk2(0.0000999, 0.0001)]]);
+  assert.strictEqual(arb.detectTri(m2, 'bin', { ...cfg }, 0.1).length, 0);
+  // sens inverse
+  const m3 = new Map([['BTC', mk2(99999, 100000)], ['X', mk2(10.2, 10.21)]]);
+  m3.cross = new Map([['X/BTC', mk2(0.0000999, 0.0001)]]);
+  assert.strictEqual(arb.detectTri(m3, 'bin', { ...cfg }, 0.1)[0].dir, 'rev');
+});
+
+test('triangulaire : simulation sur carnets, frais, profondeur et verdicts', () => {
+  const books = {
+    u: { asks: [[10, 1e6]], bids: [[9.99, 1e6]] },
+    c: { asks: [[0.000102, 1e6]], bids: [[0.000101, 1e6]] },
+    b: { asks: [[100000, 100]], bids: [[99999, 100]] },
+  };
+  const s = arb.simulateTri(books, 'fwd', 100, 0.1);
+  const expected = 100 * (1 / 10) * 0.000101 * 99999 * 0.999 ** 3;
+  assert.ok(Math.abs(s.out - expected) < 1e-6 && s.filled);
+  assert.strictEqual(arb.judgeTri({}, s, cfg).verdict, 'ok');
+  const thin = arb.simulateTri({ ...books, u: { asks: [[10, 1]], bids: [[9.99, 1]] } }, 'fwd', 100, 0.1);
+  assert.strictEqual(arb.judgeTri({}, thin, cfg).verdict, 'thin');
+  const loss = arb.simulateTri(books, 'fwd', 100, 0.5);
+  assert.strictEqual(arb.judgeTri({}, loss, { ...cfg, minNetPct: 5 }).verdict, loss.net <= 0 ? 'unprofitable' : 'weak');
+  assert.strictEqual(arb.judgeTri({}, null, cfg).verdict, 'unverified');
+});
