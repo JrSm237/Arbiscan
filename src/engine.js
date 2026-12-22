@@ -36,6 +36,7 @@ class Engine {
     this.lastCands = [];
     this.cRadar = [];
     this.noPerp = new Map();
+    this.cPend = new Map();
     this.cSeen = new Map();
     this.cTimer = null; this.cBusy = false;
     this.tri = [];
@@ -385,14 +386,15 @@ class Engine {
     const s = this.cs, cfg = this.cfg.combo, now = Date.now();
     await pool([...s.positions], 3, async (pos) => {
       const ws = this.feed && this.feed.want('spot', pos.buyEx, pos.coin) ? this.feed.get('spot', pos.buyEx, pos.coin, 3000) : null;
-      const [book, perpQ] = await Promise.all([ws ? { bids: [[ws.bid, 0]] } : this.ex.BOOKS[pos.buyEx](pos.coin), perpQuote(this, pos.sellEx, pos.coin)]);
+      const [book, perpQ] = await Promise.all([ws ? { bids: [[ws.bid, 0]], asks: [[ws.ask, 0]] } : this.ex.BOOKS[pos.buyEx](pos.coin), perpQuote(this, pos.sellEx, pos.coin)]);
       let f = null;
       if (now - (pos.fAt || 0) > 20000) { f = await this.ex.PERP[pos.sellEx].funding(pos.coin).catch(() => null); if (f) pos.fAt = now; }
       if (!book.bids.length || !(perpQ.ask > 0)) return;
-      const t = combo.check(pos, { spotBid: book.bids[0][0], perpAsk: perpQ.ask, f }, cfg, now);
+      const t = combo.check(pos, { spotBid: book.bids[0][0], perpAsk: perpQ.ask, spotMid: book.asks && book.asks.length ? (book.bids[0][0] + book.asks[0][0]) / 2 : 0, perpMid: perpQ.bid > 0 ? (perpQ.bid + perpQ.ask) / 2 : 0, f }, cfg, now);
       if (!t) return;
       s.positions = s.positions.filter((x) => x.id !== pos.id);
       s.trades.push(t); if (s.trades.length > 300) s.trades.shift();
+      if (t.net < 0 && cfg.banHours > 0) s.ban[t.coin] = now + cfg.banHours * 3600000; // pièce perdante : écartée un moment
       if (t.funding > 0) s.stats.fundingReceived += t.funding; else s.stats.fundingPaid += -t.funding;
       this.log('info', `combiné : ${t.coin} clôturé (${t.reason}) ${t.net.toFixed(4)} $`);
     });
@@ -403,17 +405,21 @@ class Engine {
     const s = this.cs, cfg = this.cfg.combo, now = Date.now();
     const live = new Set(this.opps.map((o) => o.key));
     for (const [k, t] of Object.entries(s.done)) if (now - t > cfg.cooldownMin * 60000 && !live.has(k)) delete s.done[k];
+    s.ban = s.ban || {};
+    for (const [k, t] of Object.entries(s.ban)) if (t < now) delete s.ban[k];
     const perpIds = Object.keys(this.ex.PERP || {});
     const black = new Set((this.cfg.blacklist || []).map((x) => x.toUpperCase()));
     const byCoin = new Map();
     for (const c of this.lastCands) { // le moins cher à l'achat pour chaque pièce, hors collision de symboles
       if (c.flags.includes('collision') || black.has(c.coin)) continue;
+      if (s.ban[c.coin]) { this.noteOnce(`bn|${c.coin}`, 'banned'); continue; }
       const cur = byCoin.get(c.coin);
       if (!cur || c.buy < cur.buy) byCoin.set(c.coin, c);
     }
     const coins = [...byCoin.values()].sort((a, b) => b.gross - a.gross).slice(0, cfg.watch).filter((c) => !s.positions.some((p) => p.coin === c.coin));
     const radar = [];
     await pool(coins, 3, async (c) => {
+      if (c.buyVol < cfg.minVolume || c.buySpread > cfg.maxSpotSpreadPct) { this.noteOnce(`il|${c.coin}`, 'illiquid'); this.cPend.delete(`${c.coin}`); return; }
       const book = await this.ex.BOOKS[c.buyEx](c.coin).catch(() => null);
       if (!book || !book.asks.length) return;
       const ids = perpIds.filter((id) => (this.noPerp.get(`${id}|${c.coin}`) || 0) < now);
@@ -427,16 +433,21 @@ class Engine {
       if (!scored.length) { this.noteOnce(`th|${c.coin}`, 'thin'); return; }
       const best = scored[0];
       radar.push({ coin: c.coin, buyEx: c.buyEx, perpEx: best.id, entry: best.a.entry, profit: best.a.profit, gross: c.gross });
-      if (best.a.profit < cfg.minProfitPct) { this.noteOnce(`lp|${c.coin}|${c.buyEx}`, 'lowProfit'); return; }
+      if (best.a.profit < cfg.minProfitPct) { this.noteOnce(`lp|${c.coin}|${c.buyEx}`, 'lowProfit'); this.cPend.delete(c.coin); return; }
+      if (best.a.entry > cfg.maxEntryPct) { this.noteOnce(`bg|${c.coin}`, 'bigGap'); this.cPend.delete(c.coin); return; }
+      if (best.a.instantLoss == null || best.a.instantLoss > cfg.maxInstantLossPct) { this.noteOnce(`il2|${c.coin}`, 'instantLoss'); this.cPend.delete(c.coin); return; }
       const key = `${c.coin}|${c.buyEx}|${best.id}`;
       if (s.done[key] || s.positions.length >= cfg.maxOpen) return;
+      const pend = this.cPend.get(c.coin); // l'opportunité doit rester valide persistSec secondes
+      if (!pend || pend.key !== key) { this.cPend.set(c.coin, { key, since: now }); if (cfg.persistSec > 0) return; }
+      else if (now - pend.since < cfg.persistSec * 1000) return;
       const net = s.trades.reduce((a, x) => a + x.net, 0), used = s.positions.reduce((a, p) => a + 2 * p.usd, 0);
       if (used + 2 * cfg.tradeUsd > s.start + net) return; // spot sur A + marge sur B
       const f = await this.ex.PERP[best.id].funding(c.coin).catch(() => null);
       if (!f) return;
       if (f.rate < 0) { this.noteOnce(`nf|${key}`, 'negFunding'); return; }
       const a = combo.evaluate(book, best.perp, f, c.feeB, cfg);
-      if (!a || a.profit < cfg.minProfitPct) { this.noteOnce(`lp|${c.coin}|${c.buyEx}`, 'lowProfit'); return; }
+      if (!a || a.profit < cfg.minProfitPct || a.instantLoss == null || a.instantLoss > cfg.maxInstantLossPct) { this.noteOnce(`lp|${c.coin}|${c.buyEx}`, 'lowProfit'); return; }
       s.done[key] = now;
       s.positions.push(combo.open({ coin: c.coin, buyEx: c.buyEx, perpEx: best.id, feeA: c.feeB, perp: best.perp, f, a }, cfg, now)); s.stats.opened++;
       this.log('info', `combiné : ENTRÉE ${c.coin} spot ${c.buyEx} + short ${best.id}, écart ${a.entry.toFixed(2)} %, profit réaliste ${a.profit.toFixed(2)} %`);
@@ -480,7 +491,7 @@ class Engine {
     }
     if (p.combo) {
       const b = p.combo, t = s.combo, run = this.cs.running || this.cs.positions.length;
-      const keys = { fastMs: [500, 10000], watch: [1, 12], tradeUsd: [5, 1e5], maxOpen: [1, 5], minProfitPct: [0, 20], exitSpreadPct: [0, 5], stopPct: [0.1, 10], maxHours: [1, 720], perpFeePct: [0, 1], hedgeMaxSpreadPct: [0.02, 5], cooldownMin: [1, 1440], paperDays: [1, 90] };
+      const keys = { fastMs: [500, 10000], watch: [1, 12], tradeUsd: [5, 1e5], maxOpen: [1, 5], minProfitPct: [0, 20], exitSpreadPct: [0, 5], stopPct: [0.1, 10], maxHours: [1, 720], perpFeePct: [0, 1], hedgeMaxSpreadPct: [0.02, 5], cooldownMin: [1, 1440], paperDays: [1, 90], minVolume: [0, 1e9], maxSpotSpreadPct: [0.01, 10], maxEntryPct: [0.5, 50], maxInstantLossPct: [0.1, 10], persistSec: [0, 300], stopConfirmMs: [0, 60000], banHours: [0, 72] };
       for (const [k, [lo, hi]] of Object.entries(keys)) if (b[k] != null) t[k] = num(b[k], lo, hi, t[k]);
       t.maxOpen = Math.round(t.maxOpen); t.watch = Math.round(t.watch); t.fastMs = Math.round(t.fastMs);
       if (!run && b.capital != null) t.capital = num(b.capital, 10, 1e6, t.capital);

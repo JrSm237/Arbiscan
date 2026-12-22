@@ -17,15 +17,24 @@ const DEFAULT_COMBO = {
   maxHours: 24,
   perpFeePct: 0.05,      // frais taker du perpétuel
   hedgeMaxSpreadPct: 0.3, // spread maximum accepté sur le perpétuel
+  minVolume: 500000,     // volume spot 24 h minimum (USDT) sur l'exchange A
+  maxSpotSpreadPct: 0.5, // spread acheteur-vendeur maximum du spot de A
+  maxEntryPct: 3,        // écart d'entrée maximum : au-delà, c'est presque toujours un piège
+  maxInstantLossPct: 1,  // coût de sortie immédiat maximum (spot au prix de vente, perpétuel au prix d'achat)
+  persistSec: 20,        // l'opportunité doit rester valide ce nombre de secondes avant l'entrée
+  stopConfirmMs: 5000,   // le stop doit être dépassé en continu pendant ce délai
+  banHours: 6,           // une pièce qui fait perdre est écartée pendant ce délai
   cooldownMin: 30,       // une même opportunité n'est rejouée qu'après ce délai d'absence
   paperDays: 7,
 };
 
 function freshState(cfg) {
-  return { running: false, startedAt: 0, start: cfg.capital, positions: [], trades: [], done: {}, stats: { opened: 0, noPerp: 0, lowProfit: 0, negFunding: 0, thin: 0, fundingPaid: 0, fundingReceived: 0 } };
+  return { running: false, startedAt: 0, start: cfg.capital, positions: [], trades: [], done: {}, ban: {}, stats: { opened: 0, noPerp: 0, lowProfit: 0, negFunding: 0, thin: 0, illiquid: 0, bigGap: 0, instantLoss: 0, banned: 0, fundingPaid: 0, fundingReceived: 0 } };
 }
 
-const { buyWithQuote } = require('./arb');
+const { buyWithQuote, sellBase } = require('./arb');
+
+const usdQty = (usd, px) => usd / px;
 
 // Évaluation : écart entre le spot de A (prix moyen réel du carnet pour le montant) et le perpétuel de B
 function evaluate(book, perp, f, feeA, cfg) {
@@ -33,7 +42,10 @@ function evaluate(book, perp, f, feeA, cfg) {
   if (!b.filled || !(b.avg > 0)) return null; // carnet trop mince pour ce montant
   const avg = b.avg, slip = (avg / book.asks[0][0] - 1) * 100;
   const entry = ((perp.bid - avg) / avg) * 100, rate = f ? f.rate * 100 : 0, roundTrip = 2 * (feeA + cfg.perpFeePct);
-  return { avg, slip, entry, rate, roundTrip, profit: entry - cfg.exitSpreadPct - roundTrip - slip + rate };
+  // coût de sortie immédiat : on revendrait la même quantité au prix de vente du carnet et on rachèterait le perpétuel à son prix d'achat
+  let exitNow = null;
+  if (book.bids && book.bids.length) { const q = sellBase(book.bids, usdQty(cfg.tradeUsd, avg)); if (q.filled) exitNow = ((perp.ask - q.avg) / q.avg) * 100; }
+  return { avg, slip, entry, rate, roundTrip, exitNow, instantLoss: exitNow == null ? null : exitNow - entry, profit: entry - cfg.exitSpreadPct - roundTrip - slip + rate };
 }
 
 // c : { coin, buyEx, perpEx, feeA, perp:{bid,ask}, f:{rate,time}, a: évaluation }
@@ -57,9 +69,12 @@ function check(pos, live, cfg, now) {
   }
   if (f) pos.rate = f.rate;
   const exit = ((live.perpAsk - live.spotBid) / live.spotBid) * 100;
+  const midExit = live.spotMid > 0 && live.perpMid > 0 ? ((live.perpMid - live.spotMid) / live.spotMid) * 100 : exit; // le stop se juge au prix du milieu
   pos.last = { exit, t: now };
+  const lossNow = pos.entrySpread - midExit;
+  if (lossNow <= -cfg.stopPct) { if (!pos.stopSince) pos.stopSince = now; } else pos.stopSince = 0; // doit durer stopConfirmMs
   let reason = null;
-  if (pos.entrySpread - exit <= -cfg.stopPct) reason = `Stop d’urgence : perte latente ${(pos.entrySpread - exit).toFixed(2)} %`;
+  if (pos.stopSince && now - pos.stopSince >= cfg.stopConfirmMs) reason = `Stop d’urgence : perte latente ${lossNow.toFixed(2)} %`;
   else if (f && f.rate < 0) reason = 'Funding devenu négatif';
   else if (exit < cfg.exitSpreadPct) reason = `Écart refermé à ${exit.toFixed(3)} %`;
   else if (now - pos.openedAt >= cfg.maxHours * 3600000) reason = `Durée maximale de ${cfg.maxHours} h`;
