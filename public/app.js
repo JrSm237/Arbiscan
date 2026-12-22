@@ -245,26 +245,28 @@
 
   function renderCombo() {
     const C = S.combo; if (!C) return;
-    const { sum: m, cfg, exchanges: PX } = C, st = m.stats;
-    const hn = (id) => (PX && PX[id]) || exName(id);
-    const prog = Math.min(100, (m.days / m.paperDays) * 100);
-    const now = Date.now();
-    const pos = m.positions.map((p) => `<div class="row"><div class="grow"><div class="t1">${esc(p.coin)} <span class="muted" style="font-weight:400;font-size:12px">${esc(exName(p.buyEx))} → ${esc(exName(p.sellEx))}</span></div><div class="muted" style="font-size:12px">Couverture : short ${esc(hn(p.hedgeEx))} · écart ${pct(p.gross)} · ${usd(p.usd, 0)}${p.wfKnown ? '' : ' · frais de retrait inconnus'}</div></div><div style="text-align:right"><div style="font-weight:700">${p.dueAt > now ? 'arrive dans ' + dur((p.dueAt - now) / 60000) : 'clôture…'}</div><div class="muted" style="font-size:12px">net attendu ${pct(p.expectedNet, 2, true)}</div></div></div>`).join('');
-    const tr = m.trades.map((t) => `<div class="row"><div class="grow"><div class="t1">${esc(t.coin)} <span class="muted" style="font-weight:400;font-size:12px">${esc(exName(t.buyEx))} → ${esc(exName(t.sellEx))} · short ${esc(hn(t.hedgeEx))}</span></div><div class="muted" style="font-size:12px">${new Date(t.openedAt).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })} · écart ${pct(t.gross)} (attendu ${pct(t.expectedNet, 2, true)}) · spot ${usd(t.spotPnl, 3)} · couverture ${usd(t.hedgePnl, 3)} · frais ${usd(-t.fees, 3)}${t.wfKnown ? '' : ' · retrait inconnu'}</div><div class="muted" style="font-size:12px">Sans couverture : ${usd(t.unhedged, 3)}</div></div><div style="text-align:right;font-weight:700" class="${cls(t.net)}">${usd(t.net, 3)}<div class="muted" style="font-size:12px;font-weight:400">${pct(t.netPct, 2, true)}</div></div></div>`).join('');
+    const { sum: m, cfg } = C, st = m.stats;
+    const prog = Math.min(100, (m.days / m.paperDays) * 100), now = Date.now();
+    const pos = m.positions.map((p) => {
+      const latent = p.last ? p.entrySpread - p.last.exit : null;
+      return `<div class="row"><div class="grow"><div class="t1">${esc(p.coin)} <span class="muted" style="font-weight:400;font-size:12px">spot ${esc(exName(p.buyEx))} · short ${esc(exName(p.sellEx))}</span></div><div class="muted" style="font-size:12px">${usd(p.usd, 0)} · entrée ${pct(p.entrySpread, 2)} · écart actuel ${p.last ? pct(p.last.exit, 2) : '…'} · funding ${usd(p.funding, 4)} · depuis ${dur((now - p.openedAt) / 60000)}</div></div><div style="text-align:right"><div class="${cls(latent)}" style="font-weight:700">${latent == null ? '…' : pct(latent, 2, true)}</div><div class="muted" style="font-size:12px">attendu ${pct(p.expected, 2, true)}</div></div></div>`;
+    }).join('');
+    const tr = m.trades.map((t) => `<div class="row"><div class="grow"><div class="t1">${esc(t.coin)} <span class="muted" style="font-weight:400;font-size:12px">spot ${esc(exName(t.buyEx))} · short ${esc(exName(t.sellEx))}</span></div><div class="muted" style="font-size:12px">${new Date(t.openedAt).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })} → ${dur((t.closedAt - t.openedAt) / 60000)} · ${esc(t.reason)}</div><div class="muted" style="font-size:12px">entrée ${pct(t.entrySpread, 2)} → sortie ${pct(t.exitSpread, 2)} · spot ${usd(t.spotPnl, 3)} · short ${usd(t.perpPnl, 3)} · funding ${usd(t.funding, 3)} · frais ${usd(-t.fees, 3)}</div></div><div style="text-align:right;font-weight:700" class="${cls(t.net)}">${usd(t.net, 3)}<div class="muted" style="font-size:12px;font-weight:400">${pct(t.netPct, 2, true)} · attendu ${pct(t.expected, 2, true)}</div></div></div>`).join('');
     $('#cbMain').innerHTML = `
-      <div class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px"><div><div class="coin" style="font-size:17px">Test combiné</div><div class="muted" style="font-size:12px">${usd(cfg.tradeUsd, 0)} par opportunité · ${cfg.maxOpen} max · transfert simulé ${cfg.transferMin} min</div></div>${m.running ? '<span class="vd ok">EN COURS</span>' : '<span class="vd weak">ARRÊTÉ</span>'}</div>
+      <div class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px"><div><div class="coin" style="font-size:17px">Test combiné</div><div class="muted" style="font-size:12px">${usd(cfg.tradeUsd, 0)} par opportunité · ${cfg.maxOpen} max · profit réaliste ≥ ${pct(cfg.minProfitPct, 2)}</div></div>${m.running ? '<span class="vd ok">EN COURS</span>' : '<span class="vd weak">ARRÊTÉ</span>'}</div>
         <div style="margin-top:12px;font-size:13px">Jour <b>${Math.floor(m.days) + (m.doneDays ? 0 : 1)}</b> sur ${m.paperDays}${m.doneDays ? ' — <b class="up">test terminé</b>' : ''}</div><div class="pbar"><div style="width:${prog}%"></div></div>
         <div class="btnrow">${m.running ? '<button class="btn danger" data-c="stop">Arrêter</button>' : '<button class="btn primary" data-c="start">' + (m.startedAt ? 'Reprendre' : 'Démarrer le test papier') + '</button>'}<button class="btn red" data-c="reset">Remettre à zéro</button></div></div>
-      <div class="kpis"><div class="card kpi"><div class="l">Capital papier</div><div class="v">${usd(m.equity)}</div></div><div class="card kpi"><div class="l">Résultat</div><div class="v ${cls(m.pnl)}">${usd(m.pnl, 3)}</div></div><div class="card kpi"><div class="l">Trades gagnants</div><div class="v">${st.closed ? st.wins + ' / ' + st.closed : '—'}</div></div><div class="card kpi"><div class="l">Apport de la couverture</div><div class="v ${cls(st.hedgeValue)}">${st.closed ? usd(st.hedgeValue, 3) : '—'}</div></div></div>
-      <div class="card"><h2>En cours</h2>${pos || '<div class="empty">Aucune position. Le robot attend une opportunité EXÉCUTABLE.</div>'}</div>
+      <div class="kpis"><div class="card kpi"><div class="l">Capital papier</div><div class="v">${usd(m.equity)}</div></div><div class="card kpi"><div class="l">Résultat</div><div class="v ${cls(m.pnl)}">${usd(m.pnl, 3)}</div></div><div class="card kpi"><div class="l">Trades gagnants</div><div class="v">${st.closed ? st.wins + ' / ' + st.closed : '—'}</div></div><div class="card kpi"><div class="l">Funding net</div><div class="v ${cls(st.funding)}">${st.closed ? usd(st.funding, 3) : '—'}</div></div></div>
+      <div class="card"><h2>En cours</h2>${pos || '<div class="empty">Aucune position. Le robot attend une opportunité EXÉCUTABLE dont le perpétuel est sur Binance, OKX, Bitget ou Gate.</div>'}</div>
       <div class="card" style="margin-top:12px"><h2>Trades clôturés</h2>${tr || '<div class="empty">Aucun trade clôturé pour l’instant.</div>'}</div>
-      <div class="card" style="margin-top:12px"><h2>Statistiques</h2>
+      <div class="card" style="margin-top:12px"><h2>Pourquoi des opportunités sont écartées</h2>
         <div class="kv"><span>Opportunités jouées</span><span>${st.opened}</span></div>
-        <div class="kv"><span>Écartées (aucun perpétuel de couverture)</span><span>${st.noHedge}</span></div>
-        <div class="kv"><span>Résultat avec couverture</span><span class="${cls(st.net)}">${usd(st.net, 3)}</span></div>
-        <div class="kv"><span>Résultat qu’on aurait eu sans couverture</span><span class="${cls(st.unhedged)}">${usd(st.unhedged, 3)}</span></div></div>`;
+        <div class="kv"><span>Pas de perpétuel sur l’exchange le plus cher</span><span>${st.noPerp}</span></div>
+        <div class="kv"><span>Funding négatif</span><span>${st.negFunding}</span></div>
+        <div class="kv"><span>Écart spot → perpétuel trop faible après frais</span><span>${st.lowProfit}</span></div></div>`;
     const c = cfg, set = (id, v) => { const el = $(id); if (document.activeElement !== el) el.value = v; };
-    set('#cCap', c.capital); set('#cUsd', c.tradeUsd); set('#cOpen', c.maxOpen); set('#cDelay', c.transferMin); set('#cFee', c.perpFeePct); set('#cSpr', c.hedgeMaxSpreadPct); set('#cCool', c.cooldownMin); set('#cDays', c.paperDays);
+    set('#cCap', c.capital); set('#cUsd', c.tradeUsd); set('#cOpen', c.maxOpen); set('#cMin', c.minProfitPct); set('#cExit', c.exitSpreadPct); set('#cStop', c.stopPct);
+    set('#cHours', c.maxHours); set('#cFee', c.perpFeePct); set('#cSpr', c.hedgeMaxSpreadPct); set('#cCool', c.cooldownMin); set('#cDays', c.paperDays);
     $('#cCap').disabled = m.running || m.positions.length > 0;
   }
 
@@ -276,7 +278,7 @@
 
   async function saveCombo() {
     const num = (id) => Number($(id).value), msg = $('#cMsg');
-    const body = { combo: { capital: num('#cCap'), tradeUsd: num('#cUsd'), maxOpen: num('#cOpen'), transferMin: num('#cDelay'), perpFeePct: num('#cFee'), hedgeMaxSpreadPct: num('#cSpr'), cooldownMin: num('#cCool'), paperDays: num('#cDays') } };
+    const body = { combo: { capital: num('#cCap'), tradeUsd: num('#cUsd'), maxOpen: num('#cOpen'), minProfitPct: num('#cMin'), exitSpreadPct: num('#cExit'), stopPct: num('#cStop'), maxHours: num('#cHours'), perpFeePct: num('#cFee'), hedgeMaxSpreadPct: num('#cSpr'), cooldownMin: num('#cCool'), paperDays: num('#cDays') } };
     msg.style.color = 'var(--muted)'; msg.textContent = 'Enregistrement…';
     try { await api('/api/settings', { method: 'POST', body: JSON.stringify(body) }); msg.style.color = 'var(--up)'; msg.textContent = 'Enregistré.'; await loadCombo(); }
     catch (e) { msg.style.color = 'var(--down)'; msg.textContent = e.status === 401 ? 'Clé incorrecte ou manquante.' : e.message; }

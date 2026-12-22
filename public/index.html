@@ -65,21 +65,24 @@
         <div id="triList"></div>
       </div>
       <div id="arbCombo" class="hidden">
-        <div class="notice" style="margin-bottom:12px"><b>Combiné (mode papier)</b> : chaque opportunité <b>EXÉCUTABLE</b> entre exchanges est jouée <b>une seule fois</b> : achat spot sur le moins cher + short du perpétuel (levier x1) pour figer le prix, « transfert » simulé, puis vente sur l’autre exchange et rachat du short. L’exchange du perpétuel est choisi selon l’opportunité. Aucun ordre réel.</div>
+        <div class="notice" style="margin-bottom:12px"><b>Combiné (mode papier, sans transfert)</b> : chaque opportunité <b>EXÉCUTABLE</b> est jouée <b>une seule fois</b> avec les USDT déjà présents sur chaque exchange : <b>achat spot</b> sur le moins cher + <b>short du perpétuel</b> (levier x1) sur le plus cher. Le gain vient de la fermeture de l’écart. Le short n’est possible que sur Binance, OKX, Bitget et Gate. Aucun ordre réel.</div>
         <div id="cbMain"></div>
         <details class="card" style="margin-top:12px"><summary>Réglages du combiné</summary>
           <div class="fgrid" style="margin-top:12px">
             <div><label class="f" for="cCap">Capital papier (USDT)</label><input type="number" id="cCap" inputmode="decimal"></div>
             <div><label class="f" for="cUsd">Montant par opportunité (USDT)</label><input type="number" id="cUsd" inputmode="decimal"></div>
             <div><label class="f" for="cOpen">Opportunités simultanées</label><input type="number" id="cOpen" inputmode="decimal"></div>
-            <div><label class="f" for="cDelay">Durée du transfert simulé (min)</label><input type="number" id="cDelay" inputmode="decimal"></div>
+            <div><label class="f" for="cMin">Profit réaliste minimum (%)</label><input type="number" id="cMin" inputmode="decimal" step="0.05"></div>
+            <div><label class="f" for="cExit">Sortie sous l’écart de (%)</label><input type="number" id="cExit" inputmode="decimal" step="0.01"></div>
+            <div><label class="f" for="cStop">Stop d’urgence (%)</label><input type="number" id="cStop" inputmode="decimal" step="0.1"></div>
+            <div><label class="f" for="cHours">Durée max d’un trade (h)</label><input type="number" id="cHours" inputmode="decimal"></div>
             <div><label class="f" for="cFee">Frais du perpétuel (%)</label><input type="number" id="cFee" inputmode="decimal" step="0.01"></div>
             <div><label class="f" for="cSpr">Spread max du perpétuel (%)</label><input type="number" id="cSpr" inputmode="decimal" step="0.05"></div>
             <div><label class="f" for="cCool">Rejouer une opportunité après (min)</label><input type="number" id="cCool" inputmode="decimal"></div>
             <div><label class="f" for="cDays">Durée du test (jours)</label><input type="number" id="cDays" inputmode="decimal"></div>
           </div>
           <button class="btn primary block" id="cSave" style="margin-top:12px">Enregistrer</button>
-          <div class="muted" style="font-size:12px;margin-top:8px">Le capital ne change qu’à l’arrêt, puis « Remettre à zéro ». Le filtre de gain net minimum de l’onglet Réglages décide quelles opportunités sont « exécutables ».</div>
+          <div class="muted" style="font-size:12px;margin-top:8px">Chaque trade immobilise le montant en spot sur A et le même montant en marge sur B. Le capital ne change qu’à l’arrêt, puis « Remettre à zéro ». Quelles opportunités sont « exécutables » dépend du gain net minimum de l’onglet Réglages.</div>
           <div class="err" id="cMsg" role="status"></div>
         </details>
       </div>
