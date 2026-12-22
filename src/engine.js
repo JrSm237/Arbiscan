@@ -4,6 +4,7 @@ const arb = require('./arb');
 const fut = require('./futures');
 const spot = require('./spot');
 const basis = require('./basis');
+const combo = require('./combo');
 
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const BOOK_TTL = 20000, WALLET_TTL = 10 * 60000, SPOT_TTL = 5 * 60000, FUT_TTL = 60000;
@@ -93,6 +94,7 @@ class Engine {
       this.tri = await this.scanTri(live).catch((e) => { this.log('warn', `triangulaire : ${e.message}`); return []; });
       this.scan = { at: now, ms: now - t0, coins: det.coins, rejected: det.rejected, n: this.scan.n + 1 };
       await this.notify(opps);
+      await this.comboStep().catch((e) => this.log('warn', `combiné : ${e.message}`));
     } finally { this.busy = false; }
   }
 
@@ -346,6 +348,46 @@ class Engine {
     return { cfg: this.cfg.basis, sum: basis.summary(this.bs, this.cfg.basis, Date.now()), live: { q: L.q, a: L.a, f: L.f, at: L.at, err: L.err, fErr: L.fErr || null } };
   }
 
+  // ------------------------------------------------------------ combiné : interexchange + couverture (papier)
+  get cs() { return this.store.data.combo; }
+  comboStart() { const s = this.cs; s.running = true; if (!s.startedAt) s.startedAt = Date.now(); this.store.save(); }
+  comboStop() { this.cs.running = false; this.store.save(); }
+  comboReset() { this.store.data.combo = combo.freshState(this.cfg.combo); this.store.save(); }
+  comboSnapshot() { return { cfg: this.cfg.combo, sum: combo.summary(this.cs, this.cfg.combo, Date.now()), exchanges: Object.fromEntries(Object.keys(this.ex.PERP || {}).map((i) => [i, this.ex.PERP[i].name])) }; }
+
+  async comboStep() {
+    const s = this.cs, cfg = this.cfg.combo, now = Date.now();
+    if (!s.running) return;
+    // 1) clôture des positions arrivées à échéance (fin du « transfert » simulé)
+    for (const pos of [...s.positions]) {
+      if (now < pos.dueAt) continue;
+      const mk = this.markets[pos.sellEx], q = mk && mk.map.get(pos.coin);
+      let ask = 0;
+      try { ask = (await this.ex.PERP[pos.hedgeEx].quote(pos.coin)).ask; } catch (_) { ask = 0; }
+      if (!q || !(ask > 0)) { s.stats.waitingPrice++; continue; }
+      const t = combo.settle(pos, { sellBid: q.bid, perpAsk: ask }, cfg, now);
+      s.positions = s.positions.filter((x) => x.id !== pos.id);
+      s.trades.push(t); if (s.trades.length > 300) s.trades.shift();
+      this.log('info', `combiné : ${t.coin} clôturé ${t.net.toFixed(4)} $ (sans couverture : ${t.unhedged.toFixed(4)} $)`);
+    }
+    // 2) une seule entrée par opportunité exécutable ; l'exchange du perpétuel est choisi selon l'opportunité
+    const live = new Set(this.opps.filter((o) => o.verdict === 'ok').map((o) => o.key));
+    for (const [k, t] of Object.entries(s.done)) if (!live.has(k) && now - t > cfg.cooldownMin * 60000) delete s.done[k];
+    for (const o of this.opps) {
+      if (s.positions.length >= cfg.maxOpen) break;
+      if (o.verdict !== 'ok' || !o.sim || s.done[o.key]) continue;
+      if (s.positions.some((p) => p.coin === o.coin)) continue;
+      const net = s.trades.reduce((a, x) => a + x.net, 0), used = s.positions.reduce((a, p) => a + p.usd, 0);
+      if (used + cfg.tradeUsd > s.start + net) break;
+      s.done[o.key] = now;
+      const h = await combo.pickHedge(o.coin, o.buyEx, this.ex, cfg);
+      if (!h) { s.stats.noHedge++; this.log('info', `combiné : ${o.coin} sans perpétuel de couverture`); continue; }
+      s.positions.push(combo.open(o, h, cfg, now)); s.stats.opened++;
+      this.log('info', `combiné : ENTRÉE ${o.coin} ${o.buyEx}→${o.sellEx}, couverture ${h.ex}`);
+    }
+    this.store.save();
+  }
+
   // ------------------------------------------------------------ réglages
   setSettings(p) {
     const s = this.cfg, num = (v, lo, hi, d) => { const x = Number(v); return Number.isFinite(x) ? Math.min(hi, Math.max(lo, x)) : d; };
@@ -371,6 +413,13 @@ class Engine {
       const keys = { tradePct: [5, 100], minProfitPct: [0, 20], spotFeePct: [0, 1], perpFeePct: [0, 1], exitSpreadPct: [0, 5], stopPct: [0.1, 10], maxHours: [1, 720], riskPct: [0.1, 5], paperDays: [1, 90] };
       for (const [k, [lo, hi]] of Object.entries(keys)) if (b[k] != null) t[k] = num(b[k], lo, hi, t[k]);
       if (!run) { if (b.binanceUsd != null) t.binanceUsd = num(b.binanceUsd, 5, 1e6, t.binanceUsd); if (b.okxUsd != null) t.okxUsd = num(b.okxUsd, 5, 1e6, t.okxUsd); }
+    }
+    if (p.combo) {
+      const b = p.combo, t = s.combo, run = this.cs.running || this.cs.positions.length;
+      const keys = { tradeUsd: [5, 1e5], maxOpen: [1, 5], transferMin: [1, 240], perpFeePct: [0, 1], hedgeMaxSpreadPct: [0.02, 5], cooldownMin: [1, 1440], paperDays: [1, 90] };
+      for (const [k, [lo, hi]] of Object.entries(keys)) if (b[k] != null) t[k] = num(b[k], lo, hi, t[k]);
+      t.maxOpen = Math.round(t.maxOpen);
+      if (!run && b.capital != null) t.capital = num(b.capital, 10, 1e6, t.capital);
     }
     this.vcache.clear();
     this.store.save();

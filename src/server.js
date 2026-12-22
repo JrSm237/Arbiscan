@@ -32,6 +32,7 @@ async function api(req, res, url) {
   if (get && p === '/api/futures') return send(res, 200, await engine.futures());
   if (get && p === '/api/journal') return send(res, 200, engine.journal());
   if (get && p === '/api/basis') return send(res, 200, await engine.basisSnapshot());
+  if (get && p === '/api/combo') return send(res, 200, engine.comboSnapshot());
   if (get && p === '/api/logs') return send(res, 200, { logs: engine.logs.slice(-60).reverse() });
   if (!get && req.method === 'POST') {
     if (!authorized(req)) return send(res, 401, { error: 'Clé requise' });
@@ -39,6 +40,9 @@ async function api(req, res, url) {
     if (p === '/api/basis/start') { engine.basisStart(); return send(res, 200, { ok: true }); }
     if (p === '/api/basis/stop') { engine.basisStop(); return send(res, 200, { ok: true }); }
     if (p === '/api/basis/reset') { engine.basisReset(); return send(res, 200, { ok: true }); }
+    if (p === '/api/combo/start') { engine.comboStart(); return send(res, 200, { ok: true }); }
+    if (p === '/api/combo/stop') { engine.comboStop(); return send(res, 200, { ok: true }); }
+    if (p === '/api/combo/reset') { engine.comboReset(); return send(res, 200, { ok: true }); }
     if (p === '/api/scan') { if (Date.now() - lastForce < 5000) return send(res, 429, { error: 'Patiente quelques secondes' }); lastForce = Date.now(); await engine.scanOnce(); return send(res, 200, { ok: true }); }
     if (p === '/api/journal/clear') { engine.clearJournal(); return send(res, 200, { ok: true }); }
     if (p === '/api/telegram/test') { const ok = await telegram.send('<b>ArbiScan</b> · test de connexion réussi ✅'); return send(res, ok ? 200 : 400, ok ? { ok } : { error: telegram.linked ? (telegram.lastError || 'Envoi impossible') : 'TELEGRAM_BOT_TOKEN et TELEGRAM_CHAT_ID non renseignés' }); }

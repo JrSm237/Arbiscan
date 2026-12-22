@@ -65,13 +65,6 @@ const SPOT = {
       throw err;
     },
   },
-  bybit: {
-    name: 'Bybit', fee: 0.1, url: 'https://www.bybit.com/en/trade/spot/{B}/USDT',
-    async tickers() {
-      const j = await getAny(['https://api.bybit.com', 'https://api.bytick.com'], '/v5/market/tickers?category=spot');
-      return collect(need(j, (x) => x.result.list), (r) => ({ ...parts(r.symbol), bid: n(r.bid1Price), ask: n(r.ask1Price), bidQty: n(r.bid1Size), askQty: n(r.ask1Size), last: n(r.lastPrice), vol: n(r.turnover24h), chg: r.price24hPcnt === '' ? null : nn(r.price24hPcnt) * 100 }));
-    },
-  },
   okx: {
     name: 'OKX', fee: 0.1, url: 'https://www.okx.com/trade-spot/{b}-usdt',
     async tickers() {
@@ -108,26 +101,17 @@ const SPOT = {
       return collect(need(j, (x) => x.data), (r) => ({ ...parts(r.symbol), bid: n(r.bid), ask: n(r.ask), bidQty: n(r.bidSize), askQty: n(r.askSize), last: n(r.close), vol: n(r.vol), chg: n(r.open) ? (n(r.close) / n(r.open) - 1) * 100 : null }));
     },
   },
-  kucoin: {
-    name: 'KuCoin', fee: 0.1, url: 'https://www.kucoin.com/trade/{B}-USDT',
-    async tickers() {
-      const j = await getJson('https://api.kucoin.com/api/v1/market/allTickers', 12000);
-      return collect(need(j, (x) => x.data.ticker), (r) => ({ ...parts(r.symbol, '-'), bid: n(r.buy), ask: n(r.sell), last: n(r.last), vol: n(r.volValue), chg: r.changeRate == null ? null : nn(r.changeRate) * 100 }));
-    },
-  },
 };
 
 // ---------------------------------------------------------------- SPOT : carnet d'ordres
 const lv = (a) => (a || []).map((x) => [Number(x[0]), Number(x[1])]).filter((x) => x[0] > 0 && x[1] > 0);
 const BOOKS = { // (pièce, cotation = 'USDT')
   binance: async (b, q = 'USDT') => { const j = await getJson(`https://api.binance.com/api/v3/depth?symbol=${b}${q}&limit=50`).catch(() => getJson(`https://data-api.binance.vision/api/v3/depth?symbol=${b}${q}&limit=50`)); return { asks: lv(j.asks), bids: lv(j.bids) }; },
-  bybit: async (b, q = 'USDT') => { const j = await getAny(['https://api.bybit.com', 'https://api.bytick.com'], `/v5/market/orderbook?category=spot&symbol=${b}${q}&limit=50`); return { asks: lv(j.result.a), bids: lv(j.result.b) }; },
   okx: async (b, q = 'USDT') => { const j = await getJson(`https://www.okx.com/api/v5/market/books?instId=${b}-${q}&sz=50`); return { asks: lv(j.data[0].asks), bids: lv(j.data[0].bids) }; },
   bitget: async (b, q = 'USDT') => { const j = await getJson(`https://api.bitget.com/api/v2/spot/market/orderbook?symbol=${b}${q}&type=step0&limit=50`); return { asks: lv(j.data.asks), bids: lv(j.data.bids) }; },
   gate: async (b, q = 'USDT') => { const j = await getJson(`https://api.gateio.ws/api/v4/spot/order_book?currency_pair=${b}_${q}&limit=50`); return { asks: lv(j.asks), bids: lv(j.bids) }; },
   mexc: async (b, q = 'USDT') => { const j = await getJson(`https://api.mexc.com/api/v3/depth?symbol=${b}${q}&limit=50`); return { asks: lv(j.asks), bids: lv(j.bids) }; },
   htx: async (b, q = 'USDT') => { const j = await getJson(`https://api.huobi.pro/market/depth?symbol=${b.toLowerCase()}${q.toLowerCase()}&type=step0&depth=20`); return { asks: lv(j.tick.asks), bids: lv(j.tick.bids) }; },
-  kucoin: async (b, q = 'USDT') => { const j = await getJson(`https://api.kucoin.com/api/v1/market/orderbook/level2_20?symbol=${b}-${q}`); return { asks: lv(j.data.asks), bids: lv(j.data.bids) }; },
 };
 
 // ---------------------------------------------------------------- Dépôts / retraits (public chez ces 4 exchanges)
@@ -150,14 +134,6 @@ const WALLET = {
     const fees = w.map((x) => nn(x.transactFeeWithdraw)).filter((x) => x != null);
     return { deposit: ch.some((x) => x.depositStatus === 'allowed'), withdraw: w.length > 0, fee: fees.length ? Math.min(...fees) : null, chains: ch.length };
   },
-  kucoin: async (c) => {
-    const j = await getJson(`https://api.kucoin.com/api/v3/currencies/${c}`);
-    const ch = (j.data && j.data.chains) || [];
-    if (!ch.length) return null;
-    const w = ch.filter((x) => bool(x.isWithdrawEnabled));
-    const fees = w.map((x) => nn(x.withdrawalMinFee)).filter((x) => x != null);
-    return { deposit: ch.some((x) => bool(x.isDepositEnabled)), withdraw: w.length > 0, fee: fees.length ? Math.min(...fees) : null, chains: ch.length };
-  },
   gate: async (c) => {
     const j = await getJson(`https://api.gateio.ws/api/v4/wallet/currency_chains?currency=${c}`);
     if (!Array.isArray(j) || !j.length) return null;
@@ -178,13 +154,6 @@ const FUT = {
       const vol = new Map(tick.map((t) => [t.symbol, n(t.quoteVolume)]));
       const hrs = new Map(info.map((i) => [i.symbol, Number(i.fundingIntervalHours) || 8]));
       return prem.filter((p) => p.symbol.endsWith('USDT')).map((p) => frow(p.symbol.slice(0, -4), Number(p.lastFundingRate), hrs.get(p.symbol), n(p.markPrice), n(p.indexPrice), vol.get(p.symbol) || 0));
-    },
-  },
-  bybit: {
-    name: 'Bybit', fee: 0.055,
-    async funding() {
-      const j = await getAny(['https://api.bybit.com', 'https://api.bytick.com'], '/v5/market/tickers?category=linear');
-      return need(j, (x) => x.result.list).filter((p) => p.symbol.endsWith('USDT') && p.fundingRate !== '').map((p) => frow(p.symbol.slice(0, -4), Number(p.fundingRate), Number(p.fundingIntervalHour) || 8, n(p.markPrice), n(p.indexPrice), n(p.turnover24h)));
     },
   },
   gate: {
@@ -211,15 +180,15 @@ const KL = {
     const rows = await getJson(`https://api.binance.com/api/v3/klines?${q}`).catch(() => getJson(`https://data-api.binance.vision/api/v3/klines?${q}`));
     return rows.map((r) => ({ t: r[0], o: +r[1], h: +r[2], l: +r[3], c: +r[4], v: +r[5] }));
   },
-  bybit: async (b, tf) => {
-    const iv = { '1h': '60', '4h': '240', '1d': 'D' }[tf];
-    const j = await getJson(`https://api.bybit.com/v5/market/kline?category=spot&symbol=${b}USDT&interval=${iv}&limit=300`);
-    return j.result.list.map((r) => ({ t: +r[0], o: +r[1], h: +r[2], l: +r[3], c: +r[4], v: +r[5] })).reverse();
+  okx: async (b, tf) => {
+    const bar = { '1h': '1H', '4h': '4H', '1d': '1D' }[tf];
+    const j = await getJson(`https://www.okx.com/api/v5/market/candles?instId=${b}-USDT&bar=${bar}&limit=300`);
+    return need(j, (x) => x.data).map((r) => ({ t: +r[0], o: +r[1], h: +r[2], l: +r[3], c: +r[4], v: +r[5] })).reverse();
   },
 };
 async function klines(base, tf) {
   let err;
-  for (const ex of ['binance', 'bybit']) { try { const r = await KL[ex](base, tf); if (r.length > 60) return r; } catch (e) { err = e; } }
+  for (const ex of ['binance', 'okx']) { try { const r = await KL[ex](base, tf); if (r.length > 60) return r; } catch (e) { err = e; } }
   throw err || new Error('pas de bougies');
 }
 
@@ -242,6 +211,31 @@ async function okxFunding(coin) {
   return { rate: Number(d.fundingRate), time: Number(d.fundingTime) || 0 };
 }
 
+// ---------------------------------------------------------------- Perpétuels : cotation et funding d'une pièce (couverture)
+const next8h = (now = Date.now()) => { const d = 8 * 3600000; return Math.ceil((now + 1) / d) * d; };
+const PERP = {
+  binance: {
+    name: 'Binance',
+    async quote(c) { const j = await getJson(`https://fapi.binance.com/fapi/v1/ticker/bookTicker?symbol=${c}USDT`, 5000); if (!j.bidPrice) throw new Error(j.msg || 'contrat introuvable'); return { bid: n(j.bidPrice), ask: n(j.askPrice) }; },
+    async funding(c) { const j = await getJson(`https://fapi.binance.com/fapi/v1/premiumIndex?symbol=${c}USDT`, 5000); if (j.lastFundingRate == null) throw new Error(j.msg || 'funding indisponible'); return { rate: Number(j.lastFundingRate), time: Number(j.nextFundingTime) || next8h() }; },
+  },
+  okx: {
+    name: 'OKX',
+    async quote(c) { const j = await getJson(`https://www.okx.com/api/v5/market/ticker?instId=${c}-USDT-SWAP`, 5000); const t = j.data && j.data[0]; if (!t) throw new Error(j.msg || 'contrat introuvable'); return { bid: n(t.bidPx), ask: n(t.askPx) }; },
+    funding: (c) => okxFunding(c),
+  },
+  bitget: {
+    name: 'Bitget',
+    async quote(c) { const j = await getJson(`https://api.bitget.com/api/v2/mix/market/ticker?symbol=${c}USDT&productType=USDT-FUTURES`, 5000); const t = j.data && j.data[0]; if (!t) throw new Error(j.msg || 'contrat introuvable'); return { bid: n(t.bidPr), ask: n(t.askPr) }; },
+    async funding(c) { const j = await getJson(`https://api.bitget.com/api/v2/mix/market/current-fund-rate?symbol=${c}USDT&productType=USDT-FUTURES`, 5000); const t = j.data && j.data[0]; if (!t) throw new Error(j.msg || 'funding indisponible'); return { rate: Number(t.fundingRate), time: next8h() }; },
+  },
+  gate: {
+    name: 'Gate',
+    async quote(c) { const j = await getJson(`https://api.gateio.ws/api/v4/futures/usdt/tickers?contract=${c}_USDT`, 5000); const t = Array.isArray(j) && j[0]; if (!t) throw new Error('contrat introuvable'); return { bid: n(t.highest_bid), ask: n(t.lowest_ask) }; },
+    async funding(c) { const j = await getJson(`https://api.gateio.ws/api/v4/futures/usdt/tickers?contract=${c}_USDT`, 5000); const t = Array.isArray(j) && j[0]; if (!t) throw new Error('funding indisponible'); return { rate: Number(t.funding_rate), time: next8h() }; },
+  },
+};
+
 const SPOT_IDS = Object.keys(SPOT);
 const FUT_IDS = Object.keys(FUT);
-module.exports = { basisQuotes, okxFunding, SPOT, FUT, BOOKS, WALLET, klines, SPOT_IDS, FUT_IDS, getJson, junk };
+module.exports = { PERP, basisQuotes, okxFunding, SPOT, FUT, BOOKS, WALLET, klines, SPOT_IDS, FUT_IDS, getJson, junk };

@@ -2,6 +2,7 @@
 const path = require('path');
 const { SPOT, FUT } = require('./exchanges');
 const { DEFAULT_BASIS } = require('./basis');
+const { DEFAULT_COMBO } = require('./combo');
 
 const fees = {}; for (const [k, v] of Object.entries(SPOT)) fees[k] = v.fee;
 const futFees = {}; for (const [k, v] of Object.entries(FUT)) futFees[k] = v.fee;
@@ -26,6 +27,7 @@ const DEFAULT_SETTINGS = {
   futures: { minVol: 1000000 },
   spot: { tf: '4h', count: 24 },
   basis: DEFAULT_BASIS,
+  combo: DEFAULT_COMBO,
 };
 
 const config = {
