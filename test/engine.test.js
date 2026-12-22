@@ -131,45 +131,64 @@ test('papier spot vs futures : entrée, funding, sortie, arrêt manuel, persista
   assert.strictEqual(store.data.settings.basis.coin, 'SOL');
 });
 
-test('combiné : une entrée par opportunité exécutable, couverture choisie, clôture après le transfert', async () => {
-  let perp = { bid: 1.0, ask: 1.0005 }, fundRate = 0.0001;
-  const PERP = { a: { name: 'A', quote: async () => perp, funding: async () => ({ rate: fundRate, time: Date.now() + 3600000 }) }, z: { name: 'Z', quote: async () => { throw new Error('non'); }, funding: async () => { throw new Error('non'); } } };
+test('combiné : spot sur A + short du perpétuel sur B, sans transfert, une seule fois, puis sortie à la fermeture de l’écart', async () => {
+  // A = « a » (spot 1.0), B = « b » (spot 1.012) ; le perpétuel de B suit à 1.012
+  let perp = { bid: 1.012, ask: 1.0125 }, rate = 0.0001;
+  const PERP = { b: { name: 'B', quote: async () => perp, funding: async () => ({ rate, time: Date.now() + 3600000 }) } };
   const { eng } = fake({ PERP });
   eng.cs.running = true; eng.cs.startedAt = Date.now();
   await eng.scanOnce();
   assert.strictEqual(eng.cs.positions.length, 1);
   const pos = eng.cs.positions[0];
-  assert.strictEqual(pos.hedgeEx, 'a');
-  assert.ok(pos.usd <= 20 && pos.wfKnown && pos.wf === 0.5);
+  assert.strictEqual(pos.buyEx, 'a'); assert.strictEqual(pos.sellEx, 'b');
+  assert.ok(pos.usd === 20 && pos.entrySpread > 1 && pos.expected >= 0.3);
   await eng.scanOnce(); // même opportunité : pas de second trade
   assert.strictEqual(eng.cs.positions.length, 1);
   assert.strictEqual(eng.cs.stats.opened, 1);
-  // transfert terminé : le prix a bougé de −2 % pendant l'attente, le short compense
-  pos.dueAt = 0;
-  eng.markets.b.map.set('X', { bid: 1.012 * 0.98, ask: 1.013 * 0.98, last: 1.0125 * 0.98, vol: 1e6 });
-  perp = { bid: 0.98, ask: 0.9805 };
+  // l'écart se referme : le spot de A monte vers le perpétuel de B
+  eng.markets.a.map.set('X', { bid: 1.0115, ask: 1.012, last: 1.0118, vol: 1e6 });
+  perp = { bid: 1.0116, ask: 1.0118 };
   await eng.comboStep();
   assert.strictEqual(eng.cs.positions.length, 0);
   const t = eng.cs.trades[0];
-  assert.ok(t.unhedged < -0.2, `sans couverture : ${t.unhedged}`);
-  assert.ok(t.net > t.unhedged + 0.3, `couverture : ${t.net} vs ${t.unhedged}`);
-  assert.ok(Math.abs(t.net - (t.spotPnl + t.hedgePnl - t.fees + t.funding)) < 1e-3);
-  const sm = eng.comboSnapshot().sum;
-  assert.strictEqual(sm.stats.closed, 1);
-  assert.ok(sm.stats.hedgeValue > 0);
-  // sans perpétuel disponible : l'opportunité est écartée et comptée
-  const { eng: e2 } = fake({ PERP: { z: PERP.z } });
-  e2.cs.running = true; e2.cs.startedAt = Date.now();
-  await e2.scanOnce();
-  assert.strictEqual(e2.cs.positions.length, 0);
-  assert.strictEqual(e2.cs.stats.noHedge, 1);
+  assert.ok(/Écart refermé/.test(t.reason), t.reason);
+  assert.ok(t.spotPnl > 0.15 && Math.abs(t.net - (t.spotPnl + t.perpPnl - t.fees + t.funding)) < 1e-3);
+  assert.ok(t.net > 0, `net ${t.net}`);
+  assert.strictEqual(eng.comboSnapshot().sum.stats.closed, 1);
 });
 
-test('combiné : réglages bornés, verrouillés pendant le test', () => {
+test('combiné : B sans perpétuel, funding négatif et profit trop faible sont écartés', async () => {
+  const mkPerp = (r, bid = 1.012) => ({ b: { name: 'B', quote: async () => ({ bid, ask: bid + 0.0005 }), funding: async () => ({ rate: r, time: Date.now() + 3600000 }) } });
+  const run = async (PERP) => { const { eng } = fake({ PERP }); eng.cs.running = true; eng.cs.startedAt = Date.now(); await eng.scanOnce(); return eng; };
+  let e = await run({});                      // aucun perpétuel sur B
+  assert.strictEqual(e.cs.positions.length, 0); assert.strictEqual(e.cs.stats.noPerp, 1);
+  e = await run(mkPerp(-0.0003));            // funding négatif
+  assert.strictEqual(e.cs.positions.length, 0); assert.strictEqual(e.cs.stats.negFunding, 1);
+  e = await run(mkPerp(0.0001, 1.0015));     // le perpétuel est bien moins cher que le spot de B : écart trop faible
+  assert.strictEqual(e.cs.positions.length, 0); assert.strictEqual(e.cs.stats.lowProfit, 1);
+});
+
+test('combiné : stop d’urgence, funding négatif et durée maximale', () => {
+  const combo = require('../src/combo');
+  const cfg = { ...combo.DEFAULT_COMBO };
+  const mk = () => ({ id: 'x', coin: 'X', buyEx: 'a', sellEx: 'b', usd: 20, qty: 19.98, spotPx: 1, perpPx: 1.012, feeA: 0.1, slip: 0, entrySpread: 1.2, expected: 0.5, fundingTime: 100, rate: 0.0001, funding: 0, openedAt: 0, perpFeeIn: 0.01 });
+  const L = (spotBid, perpAsk, f) => ({ spotBid, perpAsk, f });
+  assert.strictEqual(combo.check(mk(), L(1, 1.012, { rate: 0.0001, time: 100 }), cfg, 1000), null);
+  const stop = combo.check(mk(), L(0.99, 1.012, { rate: 0.0001, time: 100 }), cfg, 1000); // l'écart s'élargit de plus de 1 %
+  assert.ok(/Stop d’urgence/.test(stop.reason) && stop.net < 0);
+  assert.ok(/Funding devenu négatif/.test(combo.check(mk(), L(1, 1.012, { rate: -0.0001, time: 100 }), cfg, 1000).reason));
+  assert.ok(/Durée maximale/.test(combo.check(mk(), L(1, 1.012, { rate: 0.0001, time: 100 }), cfg, 25 * 3600000).reason));
+  // le funding d'une période terminée est encaissé par le short
+  const p = mk(); p.openedAt = 50;
+  combo.check(p, L(1, 1.012, { rate: 0.0002, time: 999 }), cfg, 1000);
+  assert.ok(p.funding > 0 && p.fundingTime === 999);
+});
+
+test('combiné : réglages bornés, capital verrouillé pendant le test', () => {
   const { eng } = fake();
-  eng.setSettings({ combo: { tradeUsd: 1, maxOpen: 9, transferMin: 15, capital: 500 } });
+  eng.setSettings({ combo: { tradeUsd: 1, maxOpen: 9, stopPct: 50, capital: 500 } });
   const c = eng.store.data.settings.combo;
-  assert.strictEqual(c.tradeUsd, 5); assert.strictEqual(c.maxOpen, 5); assert.strictEqual(c.transferMin, 15); assert.strictEqual(c.capital, 500);
+  assert.strictEqual(c.tradeUsd, 5); assert.strictEqual(c.maxOpen, 5); assert.strictEqual(c.stopPct, 10); assert.strictEqual(c.capital, 500);
   eng.cs.running = true;
   eng.setSettings({ combo: { capital: 900 } });
   assert.strictEqual(c.capital, 500);
