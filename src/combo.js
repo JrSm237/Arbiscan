@@ -9,6 +9,8 @@ const DEFAULT_COMBO = {
   capital: 100,          // capital papier total (USDT), réparti sur les exchanges
   tradeUsd: 20,          // montant du spot ; le même montant est mis en marge sur B (x1)
   maxOpen: 2,            // opportunités simultanées
+  watch: 5,              // nombre de pièces relues en continu (les plus grands écarts)
+  fastMs: 2000,          // fréquence de lecture rapide (carnet de A + perpétuels)
   minProfitPct: 0.3,     // profit net réaliste minimum (frais aller-retour compris) pour entrer
   exitSpreadPct: 0.05,   // sortie quand l'écart retombe sous ce niveau
   stopPct: 1,            // stop d'urgence : perte latente sur l'écart
@@ -20,25 +22,28 @@ const DEFAULT_COMBO = {
 };
 
 function freshState(cfg) {
-  return { running: false, startedAt: 0, start: cfg.capital, positions: [], trades: [], done: {}, stats: { opened: 0, noPerp: 0, lowProfit: 0, negFunding: 0, fundingPaid: 0, fundingReceived: 0 } };
+  return { running: false, startedAt: 0, start: cfg.capital, positions: [], trades: [], done: {}, stats: { opened: 0, noPerp: 0, lowProfit: 0, negFunding: 0, thin: 0, fundingPaid: 0, fundingReceived: 0 } };
 }
 
-// Évaluation d'une opportunité : écart entre le spot de A (prix moyen du carnet) et le perpétuel de B
-function evaluate(opp, perp, f, cfg) {
-  const spotPx = opp.sim.avgBuy;
-  const entry = ((perp.bid - spotPx) / spotPx) * 100;
-  const roundTrip = 2 * (opp.feeB + cfg.perpFeePct);
-  const rate = f.rate * 100;
-  return { entry, rate, roundTrip, profit: entry - cfg.exitSpreadPct - roundTrip - (opp.sim.slipBuy || 0) + rate };
+const { buyWithQuote } = require('./arb');
+
+// Évaluation : écart entre le spot de A (prix moyen réel du carnet pour le montant) et le perpétuel de B
+function evaluate(book, perp, f, feeA, cfg) {
+  const b = buyWithQuote(book.asks, cfg.tradeUsd);
+  if (!b.filled || !(b.avg > 0)) return null; // carnet trop mince pour ce montant
+  const avg = b.avg, slip = (avg / book.asks[0][0] - 1) * 100;
+  const entry = ((perp.bid - avg) / avg) * 100, rate = f ? f.rate * 100 : 0, roundTrip = 2 * (feeA + cfg.perpFeePct);
+  return { avg, slip, entry, rate, roundTrip, profit: entry - cfg.exitSpreadPct - roundTrip - slip + rate };
 }
 
-function open(opp, perp, f, a, cfg, now) {
-  const usd = cfg.tradeUsd, qtyNet = (usd / opp.sim.avgBuy) * (1 - opp.feeB / 100); // frais d'achat prélevés en pièce
+// c : { coin, buyEx, perpEx, feeA, perp:{bid,ask}, f:{rate,time}, a: évaluation }
+function open(c, cfg, now) {
+  const usd = cfg.tradeUsd, qtyNet = (usd / c.a.avg) * (1 - c.feeA / 100); // frais d'achat prélevés en pièce
   return {
-    id: `${opp.key}@${now}`, key: opp.key, coin: opp.coin, buyEx: opp.buyEx, sellEx: opp.sellEx, usd, qty: qtyNet,
-    spotPx: opp.sim.avgBuy, perpPx: perp.bid, feeA: opp.feeB, slip: opp.sim.slipBuy || 0, entrySpread: a.entry, expected: a.profit,
-    fundingTime: f.time, rate: f.rate, funding: 0, openedAt: now, last: null,
-    perpFeeIn: qtyNet * perp.bid * cfg.perpFeePct / 100,
+    id: `${c.coin}|${c.buyEx}|${c.perpEx}@${now}`, key: `${c.coin}|${c.buyEx}|${c.perpEx}`, coin: c.coin, buyEx: c.buyEx, sellEx: c.perpEx, usd, qty: qtyNet,
+    spotPx: c.a.avg, perpPx: c.perp.bid, feeA: c.feeA, slip: c.a.slip, entrySpread: c.a.entry, expected: c.a.profit,
+    fundingTime: c.f.time, rate: c.f.rate, funding: 0, openedAt: now, last: null, fAt: now,
+    perpFeeIn: qtyNet * c.perp.bid * cfg.perpFeePct / 100,
   };
 }
 

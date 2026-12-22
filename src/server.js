@@ -75,7 +75,8 @@ async function main() {
   await store.loadRemote();
   server.listen(config.port, () => console.log(`ArbiScan ${pkg.version} sur le port ${config.port}`));
   engine.start();
-  if (store.data.basis.running) engine.basisLoop(); // reprise automatique du test papier après un redémarrage
+  if (store.data.basis.running) engine.basisLoop();
+  if (store.data.combo.running) engine.comboLoop(); // reprise automatique du test papier après un redémarrage
   keepalive();
 }
 process.on('SIGTERM', () => { store.flush(); process.exit(0); });
