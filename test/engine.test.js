@@ -136,6 +136,7 @@ test('combiné : spot sur A + short du perpétuel sur B, sans transfert, une seu
   let perp = { bid: 1.012, ask: 1.0125 }, rate = 0.0001;
   const PERP = { b: { name: 'B', quote: async () => perp, funding: async () => ({ rate, time: Date.now() + 3600000 }) } };
   const { eng } = fake({ PERP });
+  eng.setSettings({ combo: { persistSec: 0 } });
   eng.cs.running = true; eng.cs.startedAt = Date.now();
   await eng.scanOnce(); await eng.comboTick();
   assert.strictEqual(eng.cs.positions.length, 1);
@@ -159,7 +160,7 @@ test('combiné : spot sur A + short du perpétuel sur B, sans transfert, une seu
 
 test('combiné : B sans perpétuel, funding négatif et profit trop faible sont écartés', async () => {
   const mkPerp = (r, bid = 1.012) => ({ b: { name: 'B', quote: async () => ({ bid, ask: bid + 0.0005 }), funding: async () => ({ rate: r, time: Date.now() + 3600000 }) } });
-  const run = async (PERP) => { const { eng } = fake({ PERP }); eng.cs.running = true; eng.cs.startedAt = Date.now(); await eng.scanOnce(); await eng.comboTick(); return eng; };
+  const run = async (PERP) => { const { eng } = fake({ PERP }); eng.setSettings({ combo: { persistSec: 0 } }); eng.cs.running = true; eng.cs.startedAt = Date.now(); await eng.scanOnce(); await eng.comboTick(); return eng; };
   let e = await run({});                      // aucun perpétuel sur B
   assert.strictEqual(e.cs.positions.length, 0); assert.strictEqual(e.cs.stats.noPerp, 1);
   e = await run(mkPerp(-0.0003));            // funding négatif
@@ -174,8 +175,12 @@ test('combiné : stop d’urgence, funding négatif et durée maximale', () => {
   const mk = () => ({ id: 'x', coin: 'X', buyEx: 'a', sellEx: 'b', usd: 20, qty: 19.98, spotPx: 1, perpPx: 1.012, feeA: 0.1, slip: 0, entrySpread: 1.2, expected: 0.5, fundingTime: 100, rate: 0.0001, funding: 0, openedAt: 0, perpFeeIn: 0.01 });
   const L = (spotBid, perpAsk, f) => ({ spotBid, perpAsk, f });
   assert.strictEqual(combo.check(mk(), L(1, 1.012, { rate: 0.0001, time: 100 }), cfg, 1000), null);
-  const stop = combo.check(mk(), L(0.99, 1.012, { rate: 0.0001, time: 100 }), cfg, 1000); // l'écart s'élargit de plus de 1 %
-  assert.ok(/Stop d’urgence/.test(stop.reason) && stop.net < 0);
+  const pos = mk(); // l'écart s'élargit de plus de 1 % : le stop n'agit qu'après 5 s continues
+  assert.strictEqual(combo.check(pos, L(0.99, 1.012, { rate: 0.0001, time: 100 }), cfg, 1000), null);
+  assert.strictEqual(combo.check(pos, L(1, 1.012, { rate: 0.0001, time: 100 }), cfg, 3000), null); // retour à la normale : compteur remis à zéro
+  assert.strictEqual(combo.check(pos, L(0.99, 1.012, { rate: 0.0001, time: 100 }), cfg, 4000), null);
+  const stop = combo.check(pos, L(0.99, 1.012, { rate: 0.0001, time: 100 }), cfg, 9500);
+  assert.ok(stop && /Stop d’urgence/.test(stop.reason) && stop.net < 0);
   assert.ok(/Funding devenu négatif/.test(combo.check(mk(), L(1, 1.012, { rate: -0.0001, time: 100 }), cfg, 1000).reason));
   assert.ok(/Durée maximale/.test(combo.check(mk(), L(1, 1.012, { rate: 0.0001, time: 100 }), cfg, 25 * 3600000).reason));
   // le funding d'une période terminée est encaissé par le short
@@ -200,6 +205,7 @@ test('combiné : le prix du perpétuel vient du WebSocket quand il est frais, si
   const fresh = { bid: 1.013, ask: 1.0135 };
   const feed = { want: () => true, get: (k) => (k === 'perp' ? fresh : null), status: () => ({}) };
   const { eng } = fake({ PERP, feed });
+  eng.setSettings({ combo: { persistSec: 0 } });
   eng.cs.running = true; eng.cs.startedAt = Date.now();
   await eng.scanOnce(); await eng.comboTick();
   assert.strictEqual(rest, 0);
@@ -207,4 +213,22 @@ test('combiné : le prix du perpétuel vient du WebSocket quand il est frais, si
   fresh.bid = 0; feed.get = () => null; // flux muet : retour au REST
   await eng.comboTick();
   assert.ok(rest > 0);
+});
+
+test('combiné : filtres anti-pièges (illiquide, écart énorme, coût de sortie, persistance, blacklist)', async () => {
+  const PERP = { b: { name: 'B', quote: async () => ({ bid: 1.012, ask: 1.0125 }), funding: async () => ({ rate: 0.0001, time: Date.now() + 3600000 }) } };
+  const mk = async (combo, ex = {}) => { const { eng } = fake({ PERP, ...ex }); eng.setSettings({ combo: { persistSec: 0, ...combo } }); eng.cs.running = true; eng.cs.startedAt = Date.now(); await eng.scanOnce(); await eng.comboTick(); return eng; };
+  let e = await mk({ minVolume: 5e6 });          assert.strictEqual(e.cs.positions.length, 0); assert.strictEqual(e.cs.stats.illiquid, 1);
+  e = await mk({ maxEntryPct: 0.8 });             assert.strictEqual(e.cs.positions.length, 0); assert.strictEqual(e.cs.stats.bigGap, 1);
+  // carnet de A large : revendre coûterait cher tout de suite
+  e = await mk({}, { BOOKS: { a: async () => ({ asks: [[1.0, 1e6]], bids: [[0.93, 1e6]] }), b: async () => ({ bids: [[1.012, 1e6]], asks: [[1.013, 1e6]] }) } });
+  assert.strictEqual(e.cs.positions.length, 0); assert.strictEqual(e.cs.stats.instantLoss, 1);
+  // persistance : pas d'entrée au premier passage
+  const { eng } = fake({ PERP }); eng.setSettings({ combo: { persistSec: 20 } }); eng.cs.running = true; eng.cs.startedAt = Date.now();
+  await eng.scanOnce(); await eng.comboTick(); assert.strictEqual(eng.cs.positions.length, 0);
+  eng.cPend.get('X').since -= 21000; await eng.comboTick(); assert.strictEqual(eng.cs.positions.length, 1);
+  // pièce perdante : bannie
+  eng.cs.positions[0].stopSince = 1; eng.cs.positions[0].entrySpread = -5; // simule une perte confirmée
+  await eng.comboTick();
+  assert.ok(eng.cs.ban.X > Date.now());
 });
