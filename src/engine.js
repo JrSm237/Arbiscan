@@ -358,32 +358,38 @@ class Engine {
   async comboStep() {
     const s = this.cs, cfg = this.cfg.combo, now = Date.now();
     if (!s.running) return;
-    // 1) clôture des positions arrivées à échéance (fin du « transfert » simulé)
+    // 1) suivi des positions ouvertes : écart refermé, funding, stop, durée
     for (const pos of [...s.positions]) {
-      if (now < pos.dueAt) continue;
-      const mk = this.markets[pos.sellEx], q = mk && mk.map.get(pos.coin);
-      let ask = 0;
-      try { ask = (await this.ex.PERP[pos.hedgeEx].quote(pos.coin)).ask; } catch (_) { ask = 0; }
-      if (!q || !(ask > 0)) { s.stats.waitingPrice++; continue; }
-      const t = combo.settle(pos, { sellBid: q.bid, perpAsk: ask }, cfg, now);
+      const mk = this.markets[pos.buyEx], q = mk && mk.map.get(pos.coin);
+      let perpAsk = 0, f = null;
+      try { [perpAsk, f] = await Promise.all([this.ex.PERP[pos.sellEx].quote(pos.coin).then((x) => x.ask), this.ex.PERP[pos.sellEx].funding(pos.coin).catch(() => null)]); } catch (_) { perpAsk = 0; }
+      if (!q || !(perpAsk > 0)) continue;
+      const t = combo.check(pos, { spotBid: q.bid, perpAsk, f }, cfg, now);
+      if (!t) continue;
       s.positions = s.positions.filter((x) => x.id !== pos.id);
       s.trades.push(t); if (s.trades.length > 300) s.trades.shift();
-      this.log('info', `combiné : ${t.coin} clôturé ${t.net.toFixed(4)} $ (sans couverture : ${t.unhedged.toFixed(4)} $)`);
+      if (t.funding > 0) s.stats.fundingReceived += t.funding; else s.stats.fundingPaid += -t.funding;
+      this.log('info', `combiné : ${t.coin} clôturé (${t.reason}) ${t.net.toFixed(4)} $`);
     }
-    // 2) une seule entrée par opportunité exécutable ; l'exchange du perpétuel est choisi selon l'opportunité
+    // 2) une seule entrée par opportunité exécutable : spot sur A + short du perpétuel sur B (B limité aux exchanges avec perpétuel)
     const live = new Set(this.opps.filter((o) => o.verdict === 'ok').map((o) => o.key));
     for (const [k, t] of Object.entries(s.done)) if (!live.has(k) && now - t > cfg.cooldownMin * 60000) delete s.done[k];
     for (const o of this.opps) {
       if (s.positions.length >= cfg.maxOpen) break;
       if (o.verdict !== 'ok' || !o.sim || s.done[o.key]) continue;
       if (s.positions.some((p) => p.coin === o.coin)) continue;
-      const net = s.trades.reduce((a, x) => a + x.net, 0), used = s.positions.reduce((a, p) => a + p.usd, 0);
-      if (used + cfg.tradeUsd > s.start + net) break;
+      const net = s.trades.reduce((a, x) => a + x.net, 0), used = s.positions.reduce((a, p) => a + 2 * p.usd, 0);
+      if (used + 2 * cfg.tradeUsd > s.start + net) break; // spot sur A + marge sur B
+      if (!this.ex.PERP[o.sellEx]) { s.stats.noPerp++; continue; } // B n'a pas de perpétuel lisible : on n'y shorte pas
       s.done[o.key] = now;
-      const h = await combo.pickHedge(o.coin, o.buyEx, this.ex, cfg);
-      if (!h) { s.stats.noHedge++; this.log('info', `combiné : ${o.coin} sans perpétuel de couverture`); continue; }
-      s.positions.push(combo.open(o, h, cfg, now)); s.stats.opened++;
-      this.log('info', `combiné : ENTRÉE ${o.coin} ${o.buyEx}→${o.sellEx}, couverture ${h.ex}`);
+      let perp, f;
+      try { [perp, f] = await Promise.all([this.ex.PERP[o.sellEx].quote(o.coin), this.ex.PERP[o.sellEx].funding(o.coin)]); } catch (_) { s.stats.noPerp++; continue; }
+      if (!(perp.bid > 0 && perp.ask >= perp.bid) || ((perp.ask - perp.bid) / perp.bid) * 100 > cfg.hedgeMaxSpreadPct) { s.stats.noPerp++; continue; }
+      if (f.rate < 0) { s.stats.negFunding++; continue; }
+      const a = combo.evaluate(o, perp, f, cfg);
+      if (a.profit < cfg.minProfitPct) { s.stats.lowProfit++; this.log('info', `combiné : ${o.coin} écarté, écart spot→perp ${a.entry.toFixed(2)} %, profit réaliste ${a.profit.toFixed(2)} %`); continue; }
+      s.positions.push(combo.open(o, perp, f, a, cfg, now)); s.stats.opened++;
+      this.log('info', `combiné : ENTRÉE ${o.coin} spot ${o.buyEx} + short ${o.sellEx}, écart ${a.entry.toFixed(2)} %`);
     }
     this.store.save();
   }
@@ -416,7 +422,7 @@ class Engine {
     }
     if (p.combo) {
       const b = p.combo, t = s.combo, run = this.cs.running || this.cs.positions.length;
-      const keys = { tradeUsd: [5, 1e5], maxOpen: [1, 5], transferMin: [1, 240], perpFeePct: [0, 1], hedgeMaxSpreadPct: [0.02, 5], cooldownMin: [1, 1440], paperDays: [1, 90] };
+      const keys = { tradeUsd: [5, 1e5], maxOpen: [1, 5], minProfitPct: [0, 20], exitSpreadPct: [0, 5], stopPct: [0.1, 10], maxHours: [1, 720], perpFeePct: [0, 1], hedgeMaxSpreadPct: [0.02, 5], cooldownMin: [1, 1440], paperDays: [1, 90] };
       for (const [k, [lo, hi]] of Object.entries(keys)) if (b[k] != null) t[k] = num(b[k], lo, hi, t[k]);
       t.maxOpen = Math.round(t.maxOpen);
       if (!run && b.capital != null) t.capital = num(b.capital, 10, 1e6, t.capital);
