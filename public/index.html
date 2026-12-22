@@ -43,7 +43,7 @@
 
     <!-- ARBITRAGE -->
     <section class="view" id="v-arb">
-      <div class="seg full" id="arbSeg" style="margin-bottom:12px"><button data-m="ex">Entre exchanges</button><button data-m="tri">Triangulaire</button><button data-m="basis">Spot vs Futures</button></div>
+      <div class="seg full" id="arbSeg" style="margin-bottom:12px"><button data-m="ex">Entre exchanges</button><button data-m="tri">Triangulaire</button><button data-m="basis">Spot vs Futures</button><button data-m="combo">Combiné</button></div>
       <div id="arbEx">
       <div class="kpis" id="arbKpis"></div>
       <details class="card howto">
@@ -63,6 +63,25 @@
       <div id="arbTri" class="hidden">
         <div class="notice" style="margin-bottom:12px">Triangulaire : tout se passe sur <b>un seul exchange</b>, sans transfert (USDT → pièce → BTC ou ETH → USDT). Il faut enchaîner 3 ordres, donc 3 fois les frais. Les gains réels sont rares et petits : les robots professionnels les ferment en quelques millisecondes.</div>
         <div id="triList"></div>
+      </div>
+      <div id="arbCombo" class="hidden">
+        <div class="notice" style="margin-bottom:12px"><b>Combiné (mode papier)</b> : chaque opportunité <b>EXÉCUTABLE</b> entre exchanges est jouée <b>une seule fois</b> : achat spot sur le moins cher + short du perpétuel (levier x1) pour figer le prix, « transfert » simulé, puis vente sur l’autre exchange et rachat du short. L’exchange du perpétuel est choisi selon l’opportunité. Aucun ordre réel.</div>
+        <div id="cbMain"></div>
+        <details class="card" style="margin-top:12px"><summary>Réglages du combiné</summary>
+          <div class="fgrid" style="margin-top:12px">
+            <div><label class="f" for="cCap">Capital papier (USDT)</label><input type="number" id="cCap" inputmode="decimal"></div>
+            <div><label class="f" for="cUsd">Montant par opportunité (USDT)</label><input type="number" id="cUsd" inputmode="decimal"></div>
+            <div><label class="f" for="cOpen">Opportunités simultanées</label><input type="number" id="cOpen" inputmode="decimal"></div>
+            <div><label class="f" for="cDelay">Durée du transfert simulé (min)</label><input type="number" id="cDelay" inputmode="decimal"></div>
+            <div><label class="f" for="cFee">Frais du perpétuel (%)</label><input type="number" id="cFee" inputmode="decimal" step="0.01"></div>
+            <div><label class="f" for="cSpr">Spread max du perpétuel (%)</label><input type="number" id="cSpr" inputmode="decimal" step="0.05"></div>
+            <div><label class="f" for="cCool">Rejouer une opportunité après (min)</label><input type="number" id="cCool" inputmode="decimal"></div>
+            <div><label class="f" for="cDays">Durée du test (jours)</label><input type="number" id="cDays" inputmode="decimal"></div>
+          </div>
+          <button class="btn primary block" id="cSave" style="margin-top:12px">Enregistrer</button>
+          <div class="muted" style="font-size:12px;margin-top:8px">Le capital ne change qu’à l’arrêt, puis « Remettre à zéro ». Le filtre de gain net minimum de l’onglet Réglages décide quelles opportunités sont « exécutables ».</div>
+          <div class="err" id="cMsg" role="status"></div>
+        </details>
       </div>
       <div id="arbBasis" class="hidden">
         <div class="notice" style="margin-bottom:12px"><b>Mode papier</b> : aucun argent réel, aucun ordre envoyé. Spot XRP sur Binance + short du perpétuel sur OKX (levier x1), pour gagner sur l’écart de prix sans parier sur la direction.</div>
@@ -149,7 +168,7 @@
         <input type="text" id="sBlack" placeholder="LUNC, XYZ" autocapitalize="characters" spellcheck="false">
       </div>
       <div class="card"><h2>Exchanges et frais taker (%)</h2><div id="sEx"></div>
-        <p class="muted" style="font-size:12px;margin:8px 0 0">Mets tes vrais frais (niveau VIP, réduction par token maison). Les 4 exchanges marqués « statut » publient l’état des dépôts/retraits sans clé API.</p></div>
+        <p class="muted" style="font-size:12px;margin:8px 0 0">Mets tes vrais frais (niveau VIP, réduction par token maison). Les exchanges marqués « statut » publient l’état des dépôts/retraits sans clé API.</p></div>
       <div class="card"><h2>Futures et spot</h2>
         <div class="fgrid">
           <div><label class="f" for="sFutVol">Volume futures min. (USDT)</label><input type="number" id="sFutVol" inputmode="decimal"></div>

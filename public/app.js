@@ -12,7 +12,7 @@
   };
   const SIG = { buy: 'ACHAT', weak_buy: 'ACHAT FAIBLE', exit: 'SORTIE', trend_up: 'TENDANCE ↑', trend_down: 'TENDANCE ↓' };
 
-  const S = { arbMode: ls.get('arb.mode', 'ex'), basis: null, state: null, view: 'arb', filter: ls.get('arb.filter', 'ok'), q: '', open: new Set(), spot: null, spotTf: ls.get('sp.tf', '4h'), spFilter: ls.get('sp.f', 'signals'), fut: null, futMode: ls.get('fut.m', 'carry'), coin: null, journal: null, err: '' };
+  const S = { combo: null, arbMode: ls.get('arb.mode', 'ex'), basis: null, state: null, view: 'arb', filter: ls.get('arb.filter', 'ok'), q: '', open: new Set(), spot: null, spotTf: ls.get('sp.tf', '4h'), spFilter: ls.get('sp.f', 'signals'), fut: null, futMode: ls.get('fut.m', 'carry'), coin: null, journal: null, err: '' };
 
   // ------------------------------------------------------------ utilitaires
   const L = (x, d) => x.toLocaleString('fr-FR', { minimumFractionDigits: d, maximumFractionDigits: d });
@@ -52,6 +52,7 @@
     if (v === 'markets') loadScreener();
     if (v === 'arb') renderSeg();
     if (v === 'arb' && S.arbMode === 'basis') loadBasis();
+    if (v === 'arb' && S.arbMode === 'combo') loadCombo();
     render();
   }
 
@@ -150,6 +151,7 @@
     $('#arbEx').classList.toggle('hidden', S.arbMode !== 'ex');
     $('#arbTri').classList.toggle('hidden', S.arbMode !== 'tri');
     $('#arbBasis').classList.toggle('hidden', S.arbMode !== 'basis');
+    $('#arbCombo').classList.toggle('hidden', S.arbMode !== 'combo');
   }
 
   function renderTri() {
@@ -232,6 +234,51 @@
     const body = { basis: { coin: $('#bCoin').value.trim(), tradePct: num('#bTrade'), binanceUsd: num('#bBin'), okxUsd: num('#bOkx'), minProfitPct: num('#bMin'), exitSpreadPct: num('#bExit'), stopPct: num('#bStop'), maxHours: num('#bHours'), spotFeePct: num('#bFeeS'), perpFeePct: num('#bFeeP'), riskPct: num('#bRisk'), paperDays: num('#bDays') } };
     msg.style.color = 'var(--muted)'; msg.textContent = 'Enregistrement…';
     try { await api('/api/settings', { method: 'POST', body: JSON.stringify(body) }); msg.style.color = 'var(--up)'; msg.textContent = 'Enregistré.'; await loadBasis(); }
+    catch (e) { msg.style.color = 'var(--down)'; msg.textContent = e.status === 401 ? 'Clé incorrecte ou manquante.' : e.message; }
+  }
+
+  // ------------------------------------------------------------ COMBINÉ (papier)
+  async function loadCombo() {
+    try { S.combo = await api('/api/combo', { timeout: 15000 }); renderCombo(); }
+    catch (e) { $('#cbMain').innerHTML = `<div class="card empty">${esc(e.message)}</div>`; }
+  }
+
+  function renderCombo() {
+    const C = S.combo; if (!C) return;
+    const { sum: m, cfg, exchanges: PX } = C, st = m.stats;
+    const hn = (id) => (PX && PX[id]) || exName(id);
+    const prog = Math.min(100, (m.days / m.paperDays) * 100);
+    const now = Date.now();
+    const pos = m.positions.map((p) => `<div class="row"><div class="grow"><div class="t1">${esc(p.coin)} <span class="muted" style="font-weight:400;font-size:12px">${esc(exName(p.buyEx))} → ${esc(exName(p.sellEx))}</span></div><div class="muted" style="font-size:12px">Couverture : short ${esc(hn(p.hedgeEx))} · écart ${pct(p.gross)} · ${usd(p.usd, 0)}${p.wfKnown ? '' : ' · frais de retrait inconnus'}</div></div><div style="text-align:right"><div style="font-weight:700">${p.dueAt > now ? 'arrive dans ' + dur((p.dueAt - now) / 60000) : 'clôture…'}</div><div class="muted" style="font-size:12px">net attendu ${pct(p.expectedNet, 2, true)}</div></div></div>`).join('');
+    const tr = m.trades.map((t) => `<div class="row"><div class="grow"><div class="t1">${esc(t.coin)} <span class="muted" style="font-weight:400;font-size:12px">${esc(exName(t.buyEx))} → ${esc(exName(t.sellEx))} · short ${esc(hn(t.hedgeEx))}</span></div><div class="muted" style="font-size:12px">${new Date(t.openedAt).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })} · écart ${pct(t.gross)} (attendu ${pct(t.expectedNet, 2, true)}) · spot ${usd(t.spotPnl, 3)} · couverture ${usd(t.hedgePnl, 3)} · frais ${usd(-t.fees, 3)}${t.wfKnown ? '' : ' · retrait inconnu'}</div><div class="muted" style="font-size:12px">Sans couverture : ${usd(t.unhedged, 3)}</div></div><div style="text-align:right;font-weight:700" class="${cls(t.net)}">${usd(t.net, 3)}<div class="muted" style="font-size:12px;font-weight:400">${pct(t.netPct, 2, true)}</div></div></div>`).join('');
+    $('#cbMain').innerHTML = `
+      <div class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px"><div><div class="coin" style="font-size:17px">Test combiné</div><div class="muted" style="font-size:12px">${usd(cfg.tradeUsd, 0)} par opportunité · ${cfg.maxOpen} max · transfert simulé ${cfg.transferMin} min</div></div>${m.running ? '<span class="vd ok">EN COURS</span>' : '<span class="vd weak">ARRÊTÉ</span>'}</div>
+        <div style="margin-top:12px;font-size:13px">Jour <b>${Math.floor(m.days) + (m.doneDays ? 0 : 1)}</b> sur ${m.paperDays}${m.doneDays ? ' — <b class="up">test terminé</b>' : ''}</div><div class="pbar"><div style="width:${prog}%"></div></div>
+        <div class="btnrow">${m.running ? '<button class="btn danger" data-c="stop">Arrêter</button>' : '<button class="btn primary" data-c="start">' + (m.startedAt ? 'Reprendre' : 'Démarrer le test papier') + '</button>'}<button class="btn red" data-c="reset">Remettre à zéro</button></div></div>
+      <div class="kpis"><div class="card kpi"><div class="l">Capital papier</div><div class="v">${usd(m.equity)}</div></div><div class="card kpi"><div class="l">Résultat</div><div class="v ${cls(m.pnl)}">${usd(m.pnl, 3)}</div></div><div class="card kpi"><div class="l">Trades gagnants</div><div class="v">${st.closed ? st.wins + ' / ' + st.closed : '—'}</div></div><div class="card kpi"><div class="l">Apport de la couverture</div><div class="v ${cls(st.hedgeValue)}">${st.closed ? usd(st.hedgeValue, 3) : '—'}</div></div></div>
+      <div class="card"><h2>En cours</h2>${pos || '<div class="empty">Aucune position. Le robot attend une opportunité EXÉCUTABLE.</div>'}</div>
+      <div class="card" style="margin-top:12px"><h2>Trades clôturés</h2>${tr || '<div class="empty">Aucun trade clôturé pour l’instant.</div>'}</div>
+      <div class="card" style="margin-top:12px"><h2>Statistiques</h2>
+        <div class="kv"><span>Opportunités jouées</span><span>${st.opened}</span></div>
+        <div class="kv"><span>Écartées (aucun perpétuel de couverture)</span><span>${st.noHedge}</span></div>
+        <div class="kv"><span>Résultat avec couverture</span><span class="${cls(st.net)}">${usd(st.net, 3)}</span></div>
+        <div class="kv"><span>Résultat qu’on aurait eu sans couverture</span><span class="${cls(st.unhedged)}">${usd(st.unhedged, 3)}</span></div></div>`;
+    const c = cfg, set = (id, v) => { const el = $(id); if (document.activeElement !== el) el.value = v; };
+    set('#cCap', c.capital); set('#cUsd', c.tradeUsd); set('#cOpen', c.maxOpen); set('#cDelay', c.transferMin); set('#cFee', c.perpFeePct); set('#cSpr', c.hedgeMaxSpreadPct); set('#cCool', c.cooldownMin); set('#cDays', c.paperDays);
+    $('#cCap').disabled = m.running || m.positions.length > 0;
+  }
+
+  async function comboAction(act) {
+    if (act === 'reset' && !confirm('Remettre le test combiné à zéro ?')) return;
+    try { await api('/api/combo/' + act, { method: 'POST', body: '{}' }); await loadCombo(); }
+    catch (e) { alert(e.status === 401 ? 'Clé requise (Réglages).' : e.message); }
+  }
+
+  async function saveCombo() {
+    const num = (id) => Number($(id).value), msg = $('#cMsg');
+    const body = { combo: { capital: num('#cCap'), tradeUsd: num('#cUsd'), maxOpen: num('#cOpen'), transferMin: num('#cDelay'), perpFeePct: num('#cFee'), hedgeMaxSpreadPct: num('#cSpr'), cooldownMin: num('#cCool'), paperDays: num('#cDays') } };
+    msg.style.color = 'var(--muted)'; msg.textContent = 'Enregistrement…';
+    try { await api('/api/settings', { method: 'POST', body: JSON.stringify(body) }); msg.style.color = 'var(--up)'; msg.textContent = 'Enregistré.'; await loadCombo(); }
     catch (e) { msg.style.color = 'var(--down)'; msg.textContent = e.status === 401 ? 'Clé incorrecte ou manquante.' : e.message; }
   }
 
@@ -378,8 +425,9 @@
   document.addEventListener('click', (e) => {
     const t = e.target;
     const nav = t.closest('.navb'); if (nav) return go(nav.dataset.v);
-    const seg = t.closest('#arbSeg button'); if (seg) { S.arbMode = seg.dataset.m; ls.set('arb.mode', S.arbMode); renderSeg(); if (S.arbMode === 'basis') loadBasis(); else render(); return; }
+    const seg = t.closest('#arbSeg button'); if (seg) { S.arbMode = seg.dataset.m; ls.set('arb.mode', S.arbMode); renderSeg(); if (S.arbMode === 'basis') loadBasis(); else if (S.arbMode === 'combo') loadCombo(); else render(); return; }
     const bb = t.closest('[data-b]'); if (bb) return basisAction(bb.dataset.b);
+    const cb = t.closest('[data-c]'); if (cb) return comboAction(cb.dataset.c);
     const chip = t.closest('#arbChips button');
     if (chip) {
       if (chip.dataset.f === 'q') { const q = S.q ? '' : (prompt('Pièce à rechercher (ex. OP)') || ''); S.q = q.trim().toUpperCase(); }
@@ -397,6 +445,7 @@
   $('#coinQ').addEventListener('keydown', (e) => { if (e.key === 'Enter') showCoin($('#coinQ').value); });
   $('#sSave').addEventListener('click', saveSettings);
   $('#bSave').addEventListener('click', saveBasis);
+  $('#cSave').addEventListener('click', saveCombo);
   $('#spBal').addEventListener('input', () => { ls.set('sp.bal', $('#spBal').value); renderSpot(); });
   $('#spRisk').addEventListener('input', () => { ls.set('sp.risk', $('#spRisk').value); renderSpot(); });
   $('#jClear').addEventListener('click', async () => { if (!confirm('Effacer tout le journal ?')) return; try { await api('/api/journal/clear', { method: 'POST', body: '{}' }); loadJournal(); } catch (e) { alert(e.status === 401 ? 'Clé requise (Réglages).' : e.message); } });
@@ -413,6 +462,7 @@
   go(['arb', 'markets', 'spot', 'fut', 'journal', 'settings'].includes(ls.get('arb.view', 'arb')) ? ls.get('arb.view', 'arb') : 'arb');
   poll();
   setInterval(() => { if (!document.hidden && S.view === 'arb' && S.arbMode === 'basis') loadBasis(); }, 2500);
+  setInterval(() => { if (!document.hidden && S.view === 'arb' && S.arbMode === 'combo') loadCombo(); }, 8000);
   setInterval(() => { if (!document.hidden) { poll(); if (S.view === 'markets') loadScreener(); } }, 6000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
 })();
