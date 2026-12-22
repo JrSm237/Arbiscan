@@ -137,18 +137,18 @@ test('combiné : spot sur A + short du perpétuel sur B, sans transfert, une seu
   const PERP = { b: { name: 'B', quote: async () => perp, funding: async () => ({ rate, time: Date.now() + 3600000 }) } };
   const { eng } = fake({ PERP });
   eng.cs.running = true; eng.cs.startedAt = Date.now();
-  await eng.scanOnce();
+  await eng.scanOnce(); await eng.comboTick();
   assert.strictEqual(eng.cs.positions.length, 1);
   const pos = eng.cs.positions[0];
   assert.strictEqual(pos.buyEx, 'a'); assert.strictEqual(pos.sellEx, 'b');
   assert.ok(pos.usd === 20 && pos.entrySpread > 1 && pos.expected >= 0.3);
-  await eng.scanOnce(); // même opportunité : pas de second trade
+  await eng.comboTick(); // même opportunité : pas de second trade
   assert.strictEqual(eng.cs.positions.length, 1);
   assert.strictEqual(eng.cs.stats.opened, 1);
   // l'écart se referme : le spot de A monte vers le perpétuel de B
-  eng.markets.a.map.set('X', { bid: 1.0115, ask: 1.012, last: 1.0118, vol: 1e6 });
+  eng.ex.BOOKS.a = async () => ({ asks: [[1.012, 1e6]], bids: [[1.0115, 1e6]] });
   perp = { bid: 1.0116, ask: 1.0118 };
-  await eng.comboStep();
+  await eng.comboTick();
   assert.strictEqual(eng.cs.positions.length, 0);
   const t = eng.cs.trades[0];
   assert.ok(/Écart refermé/.test(t.reason), t.reason);
@@ -159,7 +159,7 @@ test('combiné : spot sur A + short du perpétuel sur B, sans transfert, une seu
 
 test('combiné : B sans perpétuel, funding négatif et profit trop faible sont écartés', async () => {
   const mkPerp = (r, bid = 1.012) => ({ b: { name: 'B', quote: async () => ({ bid, ask: bid + 0.0005 }), funding: async () => ({ rate: r, time: Date.now() + 3600000 }) } });
-  const run = async (PERP) => { const { eng } = fake({ PERP }); eng.cs.running = true; eng.cs.startedAt = Date.now(); await eng.scanOnce(); return eng; };
+  const run = async (PERP) => { const { eng } = fake({ PERP }); eng.cs.running = true; eng.cs.startedAt = Date.now(); await eng.scanOnce(); await eng.comboTick(); return eng; };
   let e = await run({});                      // aucun perpétuel sur B
   assert.strictEqual(e.cs.positions.length, 0); assert.strictEqual(e.cs.stats.noPerp, 1);
   e = await run(mkPerp(-0.0003));            // funding négatif
@@ -192,4 +192,19 @@ test('combiné : réglages bornés, capital verrouillé pendant le test', () => 
   eng.cs.running = true;
   eng.setSettings({ combo: { capital: 900 } });
   assert.strictEqual(c.capital, 500);
+});
+
+test('combiné : le prix du perpétuel vient du WebSocket quand il est frais, sinon du REST', async () => {
+  let rest = 0;
+  const PERP = { b: { name: 'B', quote: async () => { rest++; return { bid: 1.012, ask: 1.0125 }; }, funding: async () => ({ rate: 0.0001, time: Date.now() + 3600000 }) } };
+  const fresh = { bid: 1.013, ask: 1.0135 };
+  const feed = { want: () => true, get: (k) => (k === 'perp' ? fresh : null), status: () => ({}) };
+  const { eng } = fake({ PERP, feed });
+  eng.cs.running = true; eng.cs.startedAt = Date.now();
+  await eng.scanOnce(); await eng.comboTick();
+  assert.strictEqual(rest, 0);
+  assert.strictEqual(eng.cs.positions[0].perpPx, 1.013);
+  fresh.bid = 0; feed.get = () => null; // flux muet : retour au REST
+  await eng.comboTick();
+  assert.ok(rest > 0);
 });
