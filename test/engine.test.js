@@ -130,3 +130,47 @@ test('papier spot vs futures : entrée, funding, sortie, arrêt manuel, persista
   assert.strictEqual(store.data.settings.basis.tradePct, 100);
   assert.strictEqual(store.data.settings.basis.coin, 'SOL');
 });
+
+test('combiné : une entrée par opportunité exécutable, couverture choisie, clôture après le transfert', async () => {
+  let perp = { bid: 1.0, ask: 1.0005 }, fundRate = 0.0001;
+  const PERP = { a: { name: 'A', quote: async () => perp, funding: async () => ({ rate: fundRate, time: Date.now() + 3600000 }) }, z: { name: 'Z', quote: async () => { throw new Error('non'); }, funding: async () => { throw new Error('non'); } } };
+  const { eng } = fake({ PERP });
+  eng.cs.running = true; eng.cs.startedAt = Date.now();
+  await eng.scanOnce();
+  assert.strictEqual(eng.cs.positions.length, 1);
+  const pos = eng.cs.positions[0];
+  assert.strictEqual(pos.hedgeEx, 'a');
+  assert.ok(pos.usd <= 20 && pos.wfKnown && pos.wf === 0.5);
+  await eng.scanOnce(); // même opportunité : pas de second trade
+  assert.strictEqual(eng.cs.positions.length, 1);
+  assert.strictEqual(eng.cs.stats.opened, 1);
+  // transfert terminé : le prix a bougé de −2 % pendant l'attente, le short compense
+  pos.dueAt = 0;
+  eng.markets.b.map.set('X', { bid: 1.012 * 0.98, ask: 1.013 * 0.98, last: 1.0125 * 0.98, vol: 1e6 });
+  perp = { bid: 0.98, ask: 0.9805 };
+  await eng.comboStep();
+  assert.strictEqual(eng.cs.positions.length, 0);
+  const t = eng.cs.trades[0];
+  assert.ok(t.unhedged < -0.2, `sans couverture : ${t.unhedged}`);
+  assert.ok(t.net > t.unhedged + 0.3, `couverture : ${t.net} vs ${t.unhedged}`);
+  assert.ok(Math.abs(t.net - (t.spotPnl + t.hedgePnl - t.fees + t.funding)) < 1e-3);
+  const sm = eng.comboSnapshot().sum;
+  assert.strictEqual(sm.stats.closed, 1);
+  assert.ok(sm.stats.hedgeValue > 0);
+  // sans perpétuel disponible : l'opportunité est écartée et comptée
+  const { eng: e2 } = fake({ PERP: { z: PERP.z } });
+  e2.cs.running = true; e2.cs.startedAt = Date.now();
+  await e2.scanOnce();
+  assert.strictEqual(e2.cs.positions.length, 0);
+  assert.strictEqual(e2.cs.stats.noHedge, 1);
+});
+
+test('combiné : réglages bornés, verrouillés pendant le test', () => {
+  const { eng } = fake();
+  eng.setSettings({ combo: { tradeUsd: 1, maxOpen: 9, transferMin: 15, capital: 500 } });
+  const c = eng.store.data.settings.combo;
+  assert.strictEqual(c.tradeUsd, 5); assert.strictEqual(c.maxOpen, 5); assert.strictEqual(c.transferMin, 15); assert.strictEqual(c.capital, 500);
+  eng.cs.running = true;
+  eng.setSettings({ combo: { capital: 900 } });
+  assert.strictEqual(c.capital, 500);
+});
