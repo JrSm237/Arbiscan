@@ -243,6 +243,12 @@
     catch (e) { $('#cbMain').innerHTML = `<div class="card empty">${esc(e.message)}</div>`; }
   }
 
+  function wsLine(w) {
+    if (!w) return 'désactivé';
+    const ids = ['binance', 'okx', 'bitget', 'gate'], on = (k, id) => w[k + ':' + id] && w[k + ':' + id].open && w[k + ':' + id].ageMs != null && w[k + ':' + id].ageMs < 5000;
+    return ids.map((id) => `${esc(exName(id))} ${on('perp', id) ? '<b class="up">●</b>' : '<span class="muted">○</span>'}`).join(' · ') + ' <span class="muted">(● = flux actif, ○ = lecture REST)</span>';
+  }
+
   function renderCombo() {
     const C = S.combo; if (!C) return;
     const { sum: m, cfg } = C, st = m.stats;
@@ -257,16 +263,19 @@
         <div style="margin-top:12px;font-size:13px">Jour <b>${Math.floor(m.days) + (m.doneDays ? 0 : 1)}</b> sur ${m.paperDays}${m.doneDays ? ' — <b class="up">test terminé</b>' : ''}</div><div class="pbar"><div style="width:${prog}%"></div></div>
         <div class="btnrow">${m.running ? '<button class="btn danger" data-c="stop">Arrêter</button>' : '<button class="btn primary" data-c="start">' + (m.startedAt ? 'Reprendre' : 'Démarrer le test papier') + '</button>'}<button class="btn red" data-c="reset">Remettre à zéro</button></div></div>
       <div class="kpis"><div class="card kpi"><div class="l">Capital papier</div><div class="v">${usd(m.equity)}</div></div><div class="card kpi"><div class="l">Résultat</div><div class="v ${cls(m.pnl)}">${usd(m.pnl, 3)}</div></div><div class="card kpi"><div class="l">Trades gagnants</div><div class="v">${st.closed ? st.wins + ' / ' + st.closed : '—'}</div></div><div class="card kpi"><div class="l">Funding net</div><div class="v ${cls(st.funding)}">${st.closed ? usd(st.funding, 3) : '—'}</div></div></div>
-      <div class="card"><h2>En cours</h2>${pos || '<div class="empty">Aucune position. Le robot attend une opportunité EXÉCUTABLE dont le perpétuel est sur Binance, OKX, Bitget ou Gate.</div>'}</div>
+      <div class="card"><div class="muted" style="font-size:12px">Temps réel (WebSocket) : ${wsLine(C.ws)}</div></div>
+      <div class="card" style="margin-top:12px"><h2>Radar <span class="muted" style="font-weight:400;font-size:12px">${C.radarAt ? 'mis à jour il y a ' + Math.max(0, Math.round((now - C.radarAt) / 1000)) + ' s' : ''}</span></h2>${(C.radar || []).map((r) => `<div class="row"><div class="grow"><div class="t1">${esc(r.coin)} <span class="muted" style="font-weight:400;font-size:12px">spot ${esc(exName(r.buyEx))} · short ${esc(exName(r.perpEx))}</span></div></div><div style="text-align:right"><div style="font-weight:700">${pct(r.entry, 2)}</div><div class="${cls(r.profit)}" style="font-size:12px">profit réaliste ${pct(r.profit, 2, true)}</div></div></div>`).join('') || '<div class="empty">Aucun écart surveillé pour l’instant.</div>'}</div>
+      <div class="card" style="margin-top:12px"><h2>En cours</h2>${pos || '<div class="empty">Aucune position. Le robot attend une opportunité EXÉCUTABLE dont le perpétuel est sur Binance, OKX, Bitget ou Gate.</div>'}</div>
       <div class="card" style="margin-top:12px"><h2>Trades clôturés</h2>${tr || '<div class="empty">Aucun trade clôturé pour l’instant.</div>'}</div>
       <div class="card" style="margin-top:12px"><h2>Pourquoi des opportunités sont écartées</h2>
         <div class="kv"><span>Opportunités jouées</span><span>${st.opened}</span></div>
-        <div class="kv"><span>Pas de perpétuel sur l’exchange le plus cher</span><span>${st.noPerp}</span></div>
+        <div class="kv"><span>Pièces sans perpétuel lisible</span><span>${st.noPerp}</span></div>
+        <div class="kv"><span>Carnet trop mince pour le montant</span><span>${st.thin || 0}</span></div>
         <div class="kv"><span>Funding négatif</span><span>${st.negFunding}</span></div>
         <div class="kv"><span>Écart spot → perpétuel trop faible après frais</span><span>${st.lowProfit}</span></div></div>`;
     const c = cfg, set = (id, v) => { const el = $(id); if (document.activeElement !== el) el.value = v; };
     set('#cCap', c.capital); set('#cUsd', c.tradeUsd); set('#cOpen', c.maxOpen); set('#cMin', c.minProfitPct); set('#cExit', c.exitSpreadPct); set('#cStop', c.stopPct);
-    set('#cHours', c.maxHours); set('#cFee', c.perpFeePct); set('#cSpr', c.hedgeMaxSpreadPct); set('#cCool', c.cooldownMin); set('#cDays', c.paperDays);
+    set('#cHours', c.maxHours); set('#cFee', c.perpFeePct); set('#cSpr', c.hedgeMaxSpreadPct); set('#cCool', c.cooldownMin); set('#cDays', c.paperDays); set('#cWatch', c.watch); set('#cFast', c.fastMs);
     $('#cCap').disabled = m.running || m.positions.length > 0;
   }
 
@@ -278,7 +287,7 @@
 
   async function saveCombo() {
     const num = (id) => Number($(id).value), msg = $('#cMsg');
-    const body = { combo: { capital: num('#cCap'), tradeUsd: num('#cUsd'), maxOpen: num('#cOpen'), minProfitPct: num('#cMin'), exitSpreadPct: num('#cExit'), stopPct: num('#cStop'), maxHours: num('#cHours'), perpFeePct: num('#cFee'), hedgeMaxSpreadPct: num('#cSpr'), cooldownMin: num('#cCool'), paperDays: num('#cDays') } };
+    const body = { combo: { capital: num('#cCap'), tradeUsd: num('#cUsd'), maxOpen: num('#cOpen'), minProfitPct: num('#cMin'), exitSpreadPct: num('#cExit'), stopPct: num('#cStop'), maxHours: num('#cHours'), perpFeePct: num('#cFee'), hedgeMaxSpreadPct: num('#cSpr'), cooldownMin: num('#cCool'), paperDays: num('#cDays'), watch: num('#cWatch'), fastMs: num('#cFast') } };
     msg.style.color = 'var(--muted)'; msg.textContent = 'Enregistrement…';
     try { await api('/api/settings', { method: 'POST', body: JSON.stringify(body) }); msg.style.color = 'var(--up)'; msg.textContent = 'Enregistré.'; await loadCombo(); }
     catch (e) { msg.style.color = 'var(--down)'; msg.textContent = e.status === 401 ? 'Clé incorrecte ou manquante.' : e.message; }
@@ -464,7 +473,7 @@
   go(['arb', 'markets', 'spot', 'fut', 'journal', 'settings'].includes(ls.get('arb.view', 'arb')) ? ls.get('arb.view', 'arb') : 'arb');
   poll();
   setInterval(() => { if (!document.hidden && S.view === 'arb' && S.arbMode === 'basis') loadBasis(); }, 2500);
-  setInterval(() => { if (!document.hidden && S.view === 'arb' && S.arbMode === 'combo') loadCombo(); }, 8000);
+  setInterval(() => { if (!document.hidden && S.view === 'arb' && S.arbMode === 'combo') loadCombo(); }, 2500);
   setInterval(() => { if (!document.hidden) { poll(); if (S.view === 'markets') loadScreener(); } }, 6000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
 })();
