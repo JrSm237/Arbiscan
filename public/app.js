@@ -217,7 +217,7 @@
         <div class="kv"><span>Funding encaissé / payé</span><span>${usd(st.fundingReceived, 4)} / ${usd(st.fundingPaid, 4)}</span></div></div>
       <div class="card" style="margin-top:12px"><h2>Trades papier</h2>${m.trades.length ? m.trades.map((t) => `<div class="row"><div class="grow"><div class="t1">${usd(t.notional)} <span class="muted" style="font-weight:400;font-size:12px">${esc(t.reason)}</span></div><div class="muted" style="font-size:12px">${new Date(t.openedAt).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })} → ${dur((t.closedAt - t.openedAt) / 60000)} · entrée ${pct(t.entrySpread, 3)} · base ${usd(t.basisPnl, 4)} · funding ${usd(t.funding, 4)} · frais ${usd(-t.fees, 4)}</div></div><div style="text-align:right;font-weight:700" class="${cls(t.net)}">${usd(t.net, 4)}<div class="muted" style="font-size:12px;font-weight:400">${pct(t.netPct, 3, true)}</div></div></div>`).join('') : '<div class="empty">Aucun trade pour l’instant. C’est normal : un spread assez grand pour couvrir 0,30 % de frais est rare sur XRP.</div>'}</div>
       <div class="card" style="margin-top:12px"><h2>Journal des occasions</h2>${m.opps.length ? m.opps.map((o) => `<div class="row"><div class="grow"><div class="t1" style="font-size:13px">${esc(o.action)}</div><div class="muted" style="font-size:12px">${new Date(o.t).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })} · spread ${pct(o.spread, 3)} · funding ${pct(o.funding, 4, true)}</div></div><div style="text-align:right"><div class="v ${cls(o.profitReal)}" style="font-weight:700">${pct(o.profitReal, 3, true)}</div><div class="muted" style="font-size:11px">ta formule ${pct(o.profitUser, 3, true)}</div></div></div>`).join('') : '<div class="empty">Aucune occasion au-dessus du seuil depuis le début du test.</div>'}</div>`;
-    const c = cfg, set = (id, v) => { const el = $(id); if (document.activeElement !== el) el.value = v; };
+    const c = cfg, set = (id, v) => { const el = $(id); if (el && document.activeElement !== el) el.value = v; };
     set('#bCoin', c.coin); set('#bTrade', c.tradePct); set('#bBin', c.binanceUsd); set('#bOkx', c.okxUsd); set('#bMin', c.minProfitPct); set('#bExit', c.exitSpreadPct);
     set('#bStop', c.stopPct); set('#bHours', c.maxHours); set('#bFeeS', c.spotFeePct); set('#bFeeP', c.perpFeePct); set('#bRisk', c.riskPct); set('#bDays', c.paperDays);
     ['#bCoin', '#bBin', '#bOkx'].forEach((id) => { $(id).disabled = m.running || Boolean(m.position); });
@@ -271,12 +271,16 @@
         <div class="kv"><span>Opportunités jouées</span><span>${st.opened}</span></div>
         <div class="kv"><span>Pièces sans perpétuel lisible</span><span>${st.noPerp}</span></div>
         <div class="kv"><span>Carnet trop mince pour le montant</span><span>${st.thin || 0}</span></div>
+        <div class="kv"><span>Pièce peu liquide (volume ou spread)</span><span>${st.illiquid || 0}</span></div>
+        <div class="kv"><span>Écart d’entrée trop grand (piège probable)</span><span>${st.bigGap || 0}</span></div>
+        <div class="kv"><span>Coût de sortie immédiat trop élevé</span><span>${st.instantLoss || 0}</span></div>
+        <div class="kv"><span>Pièce bannie après une perte</span><span>${st.banned || 0}</span></div>
         <div class="kv"><span>Funding négatif</span><span>${st.negFunding}</span></div>
         <div class="kv"><span>Écart spot → perpétuel trop faible après frais</span><span>${st.lowProfit}</span></div></div>`;
-    const c = cfg, set = (id, v) => { const el = $(id); if (document.activeElement !== el) el.value = v; };
+    const c = cfg, set = (id, v) => { const el = $(id); if (el && document.activeElement !== el) el.value = v; };
     set('#cCap', c.capital); set('#cUsd', c.tradeUsd); set('#cOpen', c.maxOpen); set('#cMin', c.minProfitPct); set('#cExit', c.exitSpreadPct); set('#cStop', c.stopPct);
-    set('#cHours', c.maxHours); set('#cFee', c.perpFeePct); set('#cSpr', c.hedgeMaxSpreadPct); set('#cCool', c.cooldownMin); set('#cDays', c.paperDays); set('#cWatch', c.watch); set('#cFast', c.fastMs);
-    $('#cCap').disabled = m.running || m.positions.length > 0;
+    set('#cHours', c.maxHours); set('#cFee', c.perpFeePct); set('#cSpr', c.hedgeMaxSpreadPct); set('#cCool', c.cooldownMin); set('#cDays', c.paperDays); set('#cWatch', c.watch); set('#cVol', c.minVolume); set('#cSsp', c.maxSpotSpreadPct); set('#cEmax', c.maxEntryPct); set('#cIl', c.maxInstantLossPct); set('#cPer', c.persistSec); set('#cSc', c.stopConfirmMs); set('#cBan', c.banHours); set('#cFast', c.fastMs);
+    if ($('#cCap')) $('#cCap').disabled = m.running || m.positions.length > 0;
   }
 
   async function comboAction(act) {
@@ -286,8 +290,8 @@
   }
 
   async function saveCombo() {
-    const num = (id) => Number($(id).value), msg = $('#cMsg');
-    const body = { combo: { capital: num('#cCap'), tradeUsd: num('#cUsd'), maxOpen: num('#cOpen'), minProfitPct: num('#cMin'), exitSpreadPct: num('#cExit'), stopPct: num('#cStop'), maxHours: num('#cHours'), perpFeePct: num('#cFee'), hedgeMaxSpreadPct: num('#cSpr'), cooldownMin: num('#cCool'), paperDays: num('#cDays'), watch: num('#cWatch'), fastMs: num('#cFast') } };
+    const num = (id) => { const el = $(id); return el ? Number(el.value) : undefined; }, msg = $('#cMsg');
+    const body = { combo: { capital: num('#cCap'), tradeUsd: num('#cUsd'), maxOpen: num('#cOpen'), minProfitPct: num('#cMin'), exitSpreadPct: num('#cExit'), stopPct: num('#cStop'), maxHours: num('#cHours'), perpFeePct: num('#cFee'), hedgeMaxSpreadPct: num('#cSpr'), cooldownMin: num('#cCool'), paperDays: num('#cDays'), watch: num('#cWatch'), minVolume: num('#cVol'), maxSpotSpreadPct: num('#cSsp'), maxEntryPct: num('#cEmax'), maxInstantLossPct: num('#cIl'), persistSec: num('#cPer'), stopConfirmMs: num('#cSc'), banHours: num('#cBan'), fastMs: num('#cFast') } };
     msg.style.color = 'var(--muted)'; msg.textContent = 'Enregistrement…';
     try { await api('/api/settings', { method: 'POST', body: JSON.stringify(body) }); msg.style.color = 'var(--up)'; msg.textContent = 'Enregistré.'; await loadCombo(); }
     catch (e) { msg.style.color = 'var(--down)'; msg.textContent = e.status === 401 ? 'Clé incorrecte ou manquante.' : e.message; }
